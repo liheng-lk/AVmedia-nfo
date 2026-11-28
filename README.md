@@ -1,6 +1,6 @@
 # AVmedia-nfo
 
-光鸭云盘成人媒体库自动化整理方案（Docker + STRM + NFO）
+媒体库自动化整理方案（Docker + STRM + NFO）
 
 ## 项目目标
 
