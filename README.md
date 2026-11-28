@@ -1,6 +1,6 @@
 # AVmedia-nfo
 
-基于 Docker 的自动化成人影视整理与元数据刮削流水线：**光鸭云盘整理 → TgtoDrive (TTD) 生成 STRM → 本地 STRM 刮削 / FFmpeg 截图 → Emby/Jellyfin 媒体库**。
+基于 Docker 的自动化影视整理与元数据刮削流水线：**光鸭云盘整理 → TgtoDrive (TTD) 生成 STRM → 本地 STRM 刮削 / FFmpeg 截图 → Emby/Jellyfin 媒体库**。
 
 ---
 
