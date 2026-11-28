@@ -316,6 +316,9 @@ class GuangyaAuthenticator:
         if not verification_id:
             raise GuangyaAuthError(f"发送短信验证码失败: {send_data}")
 
+        self.creds.phone = phone
+        self.save_credentials()
+
         return {
             "phone_number": phone,
             "captcha_token": c_token,

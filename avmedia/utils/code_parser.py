@@ -76,11 +76,13 @@ _UNCENSORED_LEAK_RE = re.compile(
     r"(?:(?<=[-_\s.\[])(?:U|UC|LEAK)(?=[-_\s.\]]|$)|无码流出|無碼流出|流出|破解版|无码破解)",
     re.I,
 )
-# Multi-part markers like -CD1, _cd2, -part1, -pt2
+# Multi-part markers like -CD1, _cd2, -part1, -pt2, _fhd1/_fhd2
 _PART_EXPLICIT_RE = re.compile(
-    r"(?:[-_.\s]|^)(?:cd|part|pt|disc|disk)[-_.\s]?0*([1-9])(?![0-9])",
+    r"(?:[-_.\s]|^)(?:cd|part|pt|disc|disk|fhd)[-_.\s]?0*([1-9])(?![0-9])",
     re.I,
 )
+_PART_CN_FIRST_RE = re.compile(r"(?:[-_.\s(\[]|^)(?:前编|前編|上编|上編|上集)(?=[-_.\s)\]]|$)")
+_PART_CN_SECOND_RE = re.compile(r"(?:[-_.\s(\[]|^)(?:后编|後編|下编|下編|下集)(?=[-_.\s)\]]|$)")
 
 
 @dataclass(frozen=True)
@@ -168,13 +170,17 @@ def parse_media_filename(
 
     cleaned = clean_filename_stem(raw_stem)
 
-    # Detect part index (-CD1, -part2, etc.) before stripping it from code candidates
+    # Detect part index (-CD1, -part2, 前编/后编, etc.) before stripping it from code candidates
     part_index: Optional[int] = None
     part_match = _PART_EXPLICIT_RE.search(cleaned)
     work_text = cleaned
     if part_match:
         part_index = int(part_match.group(1))
         work_text = cleaned[: part_match.start()] + " " + cleaned[part_match.end() :]
+    elif _PART_CN_FIRST_RE.search(cleaned):
+        part_index = 1
+    elif _PART_CN_SECOND_RE.search(cleaned):
+        part_index = 2
 
     has_c_sub = bool(_CHINESE_SUB_RE.search(raw_stem))
     is_u_leak = bool(_UNCENSORED_LEAK_RE.search(raw_stem))
@@ -229,8 +235,12 @@ def parse_media_filename(
             category="fc2",
         )
 
-    # 2. HEYZO (HEYZO-1234 / heyzo_0812)
-    heyzo_m = re.search(r"(?<![A-Za-z0-9])HEYZO[-_\s]*(\d{3,5})(?![0-9])", work_text, re.I)
+    # 2. HEYZO (HEYZO-1234 / heyzo_0812 / (Heyzo)(0474))
+    heyzo_m = re.search(
+        r"(?<![A-Za-z0-9])HEYZO(?:[-_\s]+|\)\s*\(|\s*\[)?(\d{3,5})(?![0-9])",
+        work_text,
+        re.I,
+    )
     if heyzo_m:
         num = heyzo_m.group(1)
         return ParsedMediaCode(
@@ -261,6 +271,28 @@ def parse_media_filename(
             code=f"TOKYO-HOT-{num}",
             prefix="TOKYO-HOT",
             number=num,
+            part_index=part_index,
+            has_chinese_sub=has_c_sub,
+            is_uncensored_leak=is_u_leak,
+            category="uncensored",
+        )
+
+    # 3b. Mugen / KIRARI S-series: MKBD-S72, MKD-S59, SMD-S12
+    mugen_m = re.search(
+        r"(?<![A-Za-z0-9])(MKBD|MKD|SMD|CWPD|CWPBD)[-_\s]+(S\d{2,4})(?![A-Za-z0-9])",
+        work_text,
+        re.I,
+    )
+    if mugen_m:
+        prefix = mugen_m.group(1).upper()
+        s_num = mugen_m.group(2).upper()
+        return ParsedMediaCode(
+            original_name=path_obj.name,
+            clean_stem=cleaned,
+            ext=ext,
+            code=f"{prefix}-{s_num}",
+            prefix=prefix,
+            number=s_num,
             part_index=part_index,
             has_chinese_sub=has_c_sub,
             is_uncensored_leak=is_u_leak,
@@ -307,9 +339,9 @@ def parse_media_filename(
             category="amateur",
         )
 
-    # 6. Special alphanumeric studio prefixes: T28-612, S2MBD-015, 3DSVR-1234, 91CM-188, 91KCM-055
+    # 6. Special alphanumeric studio prefixes: T28-612, S2MBD-015, SM3D2DBD-17, 3DSVR-1234, 91CM-188
     special_m = re.search(
-        r"(?<![A-Za-z0-9])(T28|S2MBD|S2M|3DSVR|91CM|91KCM|91YCM|91BCM)[-_\s]?(\d{2,5})(?![0-9])",
+        r"(?<![A-Za-z0-9])(T28|S2MBD|S2M|SM3D2DBD|SM3D2D|3DSVR|91CM|91KCM|91YCM|91BCM)[-_\s]?(\d{2,5})(?![0-9])",
         work_text,
         re.I,
     )
@@ -329,22 +361,21 @@ def parse_media_filename(
             category="standard",
         )
 
-    # 7. Standard JAV & Chinese Studio codes: SSIS-123, IPX-123, ssis00123, MD-0182, STARS-890
-    # Check optional trailing -C / -UC / -U / -A / -B right after digits as well
+    # 7. Standard JAV & Uncensored BD/Studio codes: SSIS-123, ssis00123, LAFBD-53, CDRPBD-05, SMDV-23
     for m in re.finditer(
-        r"(?<![A-Za-z0-9])([A-Za-z]{2,6})(?:[-_\s]|(?=\d{3,6}))(\d{2,6})(?:[-_]([A-Za-z]{1,2}))?(?![A-Za-z0-9])",
+        r"(?<![A-Za-z0-9])([A-Za-z]{2,8})([-_\s]|(?=\d{3,6}))(\d{2,6})(?:[-_]([A-Za-z]{1,2}))?(?![A-Za-z0-9])",
         work_text,
     ):
         prefix = m.group(1).upper()
-        raw_digits = m.group(2)
-        tail = (m.group(3) or "").upper()
+        sep = m.group(2)
+        raw_digits = m.group(3)
+        tail = (m.group(4) or "").upper()
 
         if prefix in BLACKLIST_PREFIXES:
             continue
-        # Require at least 3 digits unless known 2-letter Chinese/special prefixes with 3-4 digits
-        if len(raw_digits) < 3:
+        # 2-digit numbers require an explicit hyphen (e.g. LAFBD-53, CDRPBD-05, SMDV-23, PT-71)
+        if len(raw_digits) < 3 and sep != "-":
             continue
-        # Avoid matching e.g. X264 / H265 (single letter already excluded by {2,6}, double-check)
         num = _normalize_dmm_number(prefix, raw_digits)
 
         if tail in {"C", "CH"}:

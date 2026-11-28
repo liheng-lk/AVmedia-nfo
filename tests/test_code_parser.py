@@ -31,6 +31,14 @@ from avmedia.utils.code_parser import (
         ("MD-0182.mp4", "MD-0182", None, False),
         ("91CM-188.mp4", "91CM-188", None, False),
         ("STARS-912-UC.mp4", "STARS-912", None, True),
+        ("[BT-btt.com](Heyzo)(0474)美痴女波多野结衣.mp4", "HEYZO-0474", None, False),
+        ("[BT-btt.com]MKBD-S72.avi", "MKBD-S72", None, False),
+        ("[BT-btt.com](KIRARI)(MKD-S59)KIRARI59.mp4", "MKD-S59", None, False),
+        ("[BT-btt.com]SM3D2DBD-17.avi", "SM3D2DBD-17", None, False),
+        ("[BT-btt.com]LAFBD-53-1080P.mp4", "LAFBD-53", None, False),
+        ("[BT-btt.com]CDRPBD-05.mp4", "CDRPBD-05", None, False),
+        ("[BT-btt.com](SModel)(SMDV-23)SModelDV23.mp4", "SMDV-23", None, False),
+        ("[BT-btt.com](Caribbean)(012413-001)波多野结衣FullHD_fhd2.mp4", "012413-001", 2, False),
     ],
 )
 def test_coded_filenames_recognized(

@@ -137,6 +137,7 @@ class CloudOrganizer:
                 skip_ids.add(target_root_id)
 
         today_str = datetime.now().strftime("%Y%m%d")
+        collected: list[tuple[str, GuangyaFileEntry]] = []
 
         for src_spec in self.config.source_dirs:
             try:
@@ -146,8 +147,6 @@ class CloudOrganizer:
                 report.errors += 1
                 continue
 
-            # If user configured source_dir == target_root_dir, do not skip root itself,
-            # instead skip already-organized coded/uncoded top subdirs if present.
             walk_skip = set(skip_ids)
             if src_id == target_root_id:
                 walk_skip.discard(target_root_id)
@@ -156,15 +155,24 @@ class CloudOrganizer:
             for rel_dir, entry in self.cloud.walk_files(src_id, skip_dir_ids=walk_skip):
                 if not self.is_video_file(entry.name):
                     continue
-                report.scanned_videos += 1
-                self._process_single_video(
-                    entry=entry,
-                    rel_dir=rel_dir,
-                    target_root_id=target_root_id,
-                    today_str=today_str,
-                    is_dry=is_dry,
-                    report=report,
-                )
+                collected.append((rel_dir, entry))
+
+        # Sort largest files first so highest-bitrate/1080p version claims primary {code}.{ext}
+        # while smaller duplicate resolutions become {code} - v2.{ext} (Emby multi-version standard).
+        collected.sort(key=lambda pair: pair[1].size, reverse=True)
+        allocated_names: Dict[str, set[str]] = {}
+
+        for rel_dir, entry in collected:
+            report.scanned_videos += 1
+            self._process_single_video(
+                entry=entry,
+                rel_dir=rel_dir,
+                target_root_id=target_root_id,
+                today_str=today_str,
+                is_dry=is_dry,
+                allocated_names=allocated_names,
+                report=report,
+            )
 
         if not is_dry and self.config.organize_folders and target_root_id:
             try:
@@ -186,6 +194,22 @@ class CloudOrganizer:
         )
         return report
 
+    @staticmethod
+    def _dedupe_version_name(desired_name: str, taken_lower: set[str]) -> str:
+        """Append Emby multi-version suffix ` - v2`, ` - v3` if `desired_name` is already taken."""
+        if desired_name.lower() not in taken_lower:
+            taken_lower.add(desired_name.lower())
+            return desired_name
+        p = Path(desired_name)
+        stem, suffix = p.stem, p.suffix
+        ver = 2
+        while True:
+            candidate = f"{stem} - v{ver}{suffix}"
+            if candidate.lower() not in taken_lower:
+                taken_lower.add(candidate.lower())
+                return candidate
+            ver += 1
+
     def _process_single_video(
         self,
         *,
@@ -194,6 +218,7 @@ class CloudOrganizer:
         target_root_id: str,
         today_str: str,
         is_dry: bool,
+        allocated_names: Dict[str, set[str]],
         report: OrganizeReport,
     ) -> None:
         size_mb = round(entry.size / (1024 * 1024), 2)
@@ -234,7 +259,12 @@ class CloudOrganizer:
                 custom_regexes=self.config.custom_code_regexes,
             )
             if parent_parsed.is_coded:
-                parsed = parent_parsed
+                # Preserve multi-part marker from child filename (e.g. _前编 / _后编)
+                parsed = parse_media_filename(
+                    f"{parent_parsed.code}{parsed.part_suffix}{parsed.sub_suffix}.{parsed.ext}",
+                    fc2_prefix_style=self.config.fc2_prefix_style,
+                    custom_regexes=self.config.custom_code_regexes,
+                )
 
         # 3. Determine new filename and target relative directory
         if parsed.is_coded:
@@ -279,40 +309,51 @@ class CloudOrganizer:
             )
             action_kind = "organize_uncoded"
 
-        # Check if already organized in-place (same name and already in target folder)
+        effective_dir_key = target_rel_dir if self.config.organize_folders else rel_dir
+        taken_set = allocated_names.setdefault(effective_dir_key, set())
+
         if not self.config.organize_folders and new_name == entry.name:
+            taken_set.add(new_name.lower())
             report.skipped += 1
             return
 
-        logger.info(
-            "[网盘整理] %s -> %s/%s (code=%s, dry_run=%s)",
-            entry.name,
-            target_rel_dir if self.config.organize_folders else rel_dir,
-            new_name,
-            parsed.code or "无番号",
-            is_dry,
-        )
-
         try:
+            dest_dir_id = ""
+            if not is_dry and self.config.organize_folders and target_rel_dir:
+                segments = [
+                    _sanitize_cloud_segment(s)
+                    for s in target_rel_dir.split("/")
+                    if s.strip()
+                ]
+                dest_dir_id = self.cloud.ensure_dir_path(
+                    segments, root_parent_id=target_root_id, create_if_missing=True
+                )
+                # Populate taken_set from existing cloud files in dest_dir_id once
+                if not taken_set:
+                    for existing in self.cloud.list_dir(dest_dir_id):
+                        if not existing.is_dir and existing.file_id != entry.file_id:
+                            taken_set.add(existing.name.lower())
+
+            if self.config.enable_rename:
+                new_name = self._dedupe_version_name(new_name, taken_set)
+            else:
+                taken_set.add(new_name.lower())
+
+            logger.info(
+                "[网盘整理] %s -> %s/%s (code=%s, dry_run=%s)",
+                entry.name,
+                effective_dir_key,
+                new_name,
+                parsed.code or "无番号",
+                is_dry,
+            )
+
             if not is_dry:
-                # Rename first if needed
                 if new_name != entry.name:
                     self.cloud.rename_file(entry.file_id, new_name)
+                if dest_dir_id and dest_dir_id != entry.parent_id:
+                    self.cloud.move_files([entry.file_id], dest_dir_id)
 
-                # Create folder & move if organize_folders is enabled
-                if self.config.organize_folders and target_rel_dir:
-                    segments = [
-                        _sanitize_cloud_segment(s)
-                        for s in target_rel_dir.split("/")
-                        if s.strip()
-                    ]
-                    dest_dir_id = self.cloud.ensure_dir_path(
-                        segments, root_parent_id=target_root_id, create_if_missing=True
-                    )
-                    if dest_dir_id and dest_dir_id != entry.parent_id:
-                        self.cloud.move_files([entry.file_id], dest_dir_id)
-
-                # Persist mapping in local SQLite manifest so Stage 3 knows original filename & attributes
                 self.db.save_manifest_entry(
                     file_id=entry.file_id,
                     original_name=entry.name,
