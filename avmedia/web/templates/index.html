@@ -178,12 +178,11 @@
       <div class="form-grid">
         <div class="card">
           <h2>方式一：光鸭官方扫码登录 (推荐)</h2>
-          <p class="hint">调用光鸭官方 OAuth 设备授权接口，手机光鸭云盘 App 扫码确认后自动保存并同步至 TgtoDrive。</p>
+          <p class="hint">请打开手机【光鸭云盘 App】使用内置【扫一扫】扫描（微信/浏览器直接打开会报 404），确认后自动同步至 TgtoDrive。</p>
           <button class="btn" onclick="startQrLogin()">生成登录二维码</button>
           <div id="qrContainer" class="qr-box" style="display:none;">
             <img id="qrImg" src="" alt="QR Code" />
-            <div style="margin-top:8px; font-size:12px;"><a id="qrLink" href="#" target="_blank" style="color:#60a5fa;">或在已登录浏览器点击此链接授权</a></div>
-            <div id="qrPollStatus" style="margin-top:6px; font-size:13px; color:#fcd34d;">等待扫码确认中...</div>
+            <div id="qrPollStatus" style="margin-top:8px; font-size:13px; color:#fcd34d;">等待手机光鸭 App 扫码确认中...</div>
           </div>
         </div>
 
@@ -376,9 +375,8 @@
       try {
         const res = await apiFetch('/api/auth/qrcode/start', { method: 'POST', body: '{}' });
         document.getElementById('qrImg').src = res.qr_image_data_url;
-        document.getElementById('qrLink').href = res.verification_uri_complete;
         document.getElementById('qrContainer').style.display = 'block';
-        document.getElementById('qrPollStatus').textContent = '等待手机光鸭云盘扫码确认...';
+        document.getElementById('qrPollStatus').textContent = '等待手机【光鸭云盘 App】扫一扫确认...';
 
         qrTimer = setInterval(async () => {
           try {

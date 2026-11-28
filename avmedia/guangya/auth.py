@@ -462,9 +462,8 @@ class GuangyaAuthenticator:
     def login_qrcode_interactive(self, timeout_sec: int = 240) -> GuangyaCredentials:
         """Interactive CLI QR code login: prints QR in terminal and polls until confirmed."""
         session = self.qrcode_start()
-        print("\n请使用光鸭云盘 App 或已登录浏览器扫描以下二维码完成登录：")
+        print("\n请打开手机【光鸭云盘 App】使用内置【扫一扫】扫描以下二维码确认登录（请勿用微信或浏览器直接打开链接）：")
         print(session["ascii_qr"])
-        print(f"若二维码显示异常，可直接打开链接授权：{session['verification_uri_complete']}\n")
 
         interval = max(2, int(session.get("interval", 3)))
         deadline = time() + min(timeout_sec, int(session.get("expires_in", 300)))
