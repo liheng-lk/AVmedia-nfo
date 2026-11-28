@@ -96,16 +96,14 @@ docker compose up -d --build
 
 ---
 
-### 阶段二：配置 TgtoDrive 生成 STRM
+### 阶段二：配置 TgtoDrive 生成 STRM（已对齐 TgtoDrive v8.8+ 真实 OpenAPI）
 
-1. 登录 `http://<NAS_IP>:12366`（使用 `.env` 中设置的 `TTD_WEB_USER` / `TTD_WEB_PASSWORD`）。
-2. 进入「**光鸭云盘 → 账号配置**」，连接你的光鸭账号。
-3. 进入「**光鸭云盘 → STRM 生成**」：
-   - **来源目录**：选择阶段一整理后的网盘根目录（例如 `/AV整理库`）。
-   - **输出目录**：保持容器内 `/app/strm`（已与 `/media/adult` 共享映射）。
-   - **播放地址**：填写播放器可访问的 TTD 地址，例如 `http://<NAS_IP>:12366`（生成的 STRM 内容形如 `http://<NAS_IP>:12366/playgy/<file_id>`）。
-   - 开启**定时/增量同步**，并手动点击一次全量同步。
-4. *（可选联动）* 在 TTD「系统工具 → 实用工具 → OpenAPI」生成令牌，填入 `config.yaml` 的 `tgtodrive.openapi_token`，即可由 `avmedia-manager` 在网盘整理完成后自动触发 TTD 增量同步。
+1. **账号状态自动共享**：`docker-compose.yml` 已将 `./tgtodrive/db` 共享给 `avmedia-manager`（`/app/ttd_db`）。你在 `AVmedia-nfo` 完成扫码或短信登录后，光鸭凭据会自动同步写入 `tgtodrive/db/guangya_token.json`（若需刷新内存态可 `docker compose restart tgtodrive`）。
+2. **OpenAPI 自动签发与按目录直连同步**：
+   - 在 `.env` 配置好 `TTD_WEB_USER` / `TTD_WEB_PASSWORD` 后，`avmedia-manager` 会自动登录并调用 `POST /api/openapi/tokens` 签发 OpenAPI Bearer 令牌（也可手动在 TTD「系统工具 → 实用工具 → OpenAPI」创建填入 `tgtodrive.openapi_token`）。
+   - 执行全流程流水线时，`avmedia-manager` 会将阶段一整理产出的 `有番号`、`无番号` 目录 ID 直接提交给 TTD 官方接口 `POST /api/manual-strm-sync/run`（输出至 `/app/strm`，对应宿主机 `/media/adult/有番号` 与 `/media/adult/无番号`），并轮询 `GET /api/manual-strm-groups?provider=guangya` 等待生成完毕后再进入阶段三刮削。
+   - 若执行 `avmedia sync-strm --full`，则会调用 `POST /api/strm-sync/run`（`{"source": "光鸭云盘"}`）触发 TTD 全局光鸭 STRM 任务。
+3. **跨设备播放地址配置**：如需局域网/外网播放器直接播放 `.strm`（而不走 Emby 反代），可在 `http://<NAS_IP>:12366` 的「光鸭云盘 → STRM 生成」将播放服务地址设为 `http://<NAS_IP>:12366`。
 
 ---
 

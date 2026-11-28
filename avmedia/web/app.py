@@ -275,9 +275,30 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
     def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
-        cfg = get_cfg()
-        with TgtoDriveClient(cfg.tgtodrive) as ttd:
-            return ttd.trigger_strm_sync(full=req.full)
+        def _job() -> Dict[str, Any]:
+            cfg = get_cfg()
+            folder_ids: list[str] = []
+            if not req.full and cfg.organize.target_root_dir:
+                try:
+                    with GuangyaCloudService(cfg.guangya) as cloud:
+                        root_id = cloud.resolve_dir_id(
+                            cfg.organize.target_root_dir, create_if_missing=False
+                        )
+                        if root_id:
+                            folder_ids = [
+                                d.file_id for d in cloud.list_dir(root_id) if d.is_dir
+                            ]
+                except Exception as exc:
+                    logger.debug("解析光鸭整理目标目录 ID 跳过，回退 TTD 全局同步: %s", exc)
+
+            with TgtoDriveClient(cfg.tgtodrive) as ttd:
+                return ttd.trigger_strm_sync(
+                    full=req.full,
+                    folder_ids=folder_ids or None,
+                    wait=bool(folder_ids),
+                )
+
+        return _run_background("阶段二：TgtoDrive STRM 同步", _job)
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
     def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
@@ -309,11 +330,18 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
+            folder_ids: list[str] = []
             with GuangyaCloudService(cfg.guangya) as cloud:
                 if cfg.organize.enabled:
-                    out["organize"] = CloudOrganizer(cfg.organize, cloud, db).run().to_dict()
+                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run()
+                    out["organize"] = org_rep.to_dict()
+                    folder_ids = list(org_rep.top_dir_ids.values())
                 with TgtoDriveClient(cfg.tgtodrive) as ttd:
-                    out["ttd_sync"] = ttd.trigger_strm_sync(full=False)
+                    out["ttd_sync"] = ttd.trigger_strm_sync(
+                        full=False,
+                        folder_ids=folder_ids or None,
+                        wait=bool(folder_ids),
+                    )
                 if cfg.scraper.enabled:
                     with LocalStrmPipeline(
                         cfg, db, guangya_url_resolver=cloud.get_download_url

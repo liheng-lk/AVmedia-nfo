@@ -77,6 +77,14 @@ class GuangyaAuthenticator:
     def _generate_device_id(self) -> str:
         return token_hex(16)
 
+    @staticmethod
+    def _ttd_token_file() -> Optional[Path]:
+        ttd_db = os.environ.get("AVMEDIA_TTD_DB_DIR", "").strip()
+        cand = Path(ttd_db) / "guangya_token.json" if ttd_db else Path("tgtodrive/db/guangya_token.json")
+        if cand.parent.exists():
+            return cand
+        return None
+
     def _load_credentials(self) -> GuangyaCredentials:
         if self.auth_file.exists():
             try:
@@ -86,9 +94,28 @@ class GuangyaAuthenticator:
                 })
                 if not creds.device_id:
                     creds.device_id = self._generate_device_id()
-                return creds
+                if creds.is_configured:
+                    return creds
             except Exception as exc:
                 logger.warning("Failed to parse %s: %s", self.auth_file, exc)
+
+        # Fallback: import existing login from shared TgtoDrive db/guangya_token.json if present
+        ttd_file = self._ttd_token_file()
+        if ttd_file and ttd_file.exists():
+            try:
+                traw = json.loads(ttd_file.read_text(encoding="utf-8"))
+                if traw.get("access_token") or traw.get("refresh_token"):
+                    return GuangyaCredentials(
+                        access_token=str(traw.get("access_token") or ""),
+                        refresh_token=str(traw.get("refresh_token") or ""),
+                        expires_at=float(traw.get("expires_at") or 0.0),
+                        device_id=str(traw.get("device_id") or self._generate_device_id()),
+                        client_id=str(traw.get("client_id") or self.config.client_id or DEFAULT_CLIENT_ID),
+                        user_id=str(traw.get("sub") or ""),
+                        phone=str(traw.get("phone_number") or self.config.phone_number),
+                    )
+            except Exception as exc:
+                logger.debug("Optional TgtoDrive token import skipped: %s", exc)
 
         return GuangyaCredentials(
             access_token=self.config.access_token,
@@ -99,7 +126,7 @@ class GuangyaAuthenticator:
         )
 
     def save_credentials(self) -> None:
-        """Persist credentials to auth_file with 0600 permissions."""
+        """Persist credentials to auth_file (and sync to TgtoDrive db/guangya_token.json if mounted)."""
         self.auth_file.parent.mkdir(parents=True, exist_ok=True)
         self.auth_file.write_text(
             json.dumps(asdict(self.creds), ensure_ascii=False, indent=2),
@@ -109,6 +136,31 @@ class GuangyaAuthenticator:
             os.chmod(self.auth_file, 0o600)
         except OSError:
             pass
+
+        ttd_file = self._ttd_token_file()
+        if ttd_file and self.creds.is_configured:
+            try:
+                now_int = int(time())
+                exp_int = int(self.creds.expires_at) if self.creds.expires_at > 0 else (now_int + 7200)
+                ttd_payload = {
+                    "client_id": self.creds.client_id or DEFAULT_CLIENT_ID,
+                    "token_type": "Bearer",
+                    "access_token": self.creds.access_token,
+                    "refresh_token": self.creds.refresh_token,
+                    "expires_in": max(0, exp_int - now_int),
+                    "expires_at": exp_int,
+                    "sub": self.creds.user_id,
+                    "device_id": self.creds.device_id,
+                    "phone_number": self.creds.phone,
+                    "dt": "4",
+                    "updated_at": now_int,
+                }
+                ttd_file.write_text(
+                    json.dumps(ttd_payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception as exc:
+                logger.debug("Syncing token to TgtoDrive db skipped: %s", exc)
 
     def _account_headers(self) -> Dict[str, str]:
         did = self.creds.device_id or self._generate_device_id()

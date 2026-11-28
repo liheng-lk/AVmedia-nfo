@@ -18,6 +18,9 @@ services:
       - AVMEDIA_CONFIG=/app/config/config.yaml
       - AVMEDIA_STRM_DIR=/media/adult
       - AVMEDIA_TTD_URL=http://127.0.0.1:${TTD_PORT:-12366}
+      - AVMEDIA_TTD_USER=${TTD_WEB_USER:-admin}
+      - AVMEDIA_TTD_PASSWORD=${TTD_WEB_PASSWORD:-ChangeMe_StrongPass_123}
+      - AVMEDIA_TTD_DB_DIR=/app/ttd_db
       - AVMEDIA_EMBY_URL=http://127.0.0.1:${EMBY_PORT:-8096}
       - AVMEDIA_EMBY_API_KEY=${EMBY_API_KEY:-}
       - AVMEDIA_PROXY=${SCRAPER_PROXY:-}
@@ -25,6 +28,7 @@ services:
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs
+      - ./tgtodrive/db:/app/ttd_db
       - ${MEDIA_ADULT_DIR:-./media/adult}:/media/adult
     restart: unless-stopped
 

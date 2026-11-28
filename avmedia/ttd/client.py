@@ -1,11 +1,20 @@
-"""Stage 2: TgtoDrive (TTD) STRM integration & /playgy/{file_id} URL helpers."""
+"""Stage 2: TgtoDrive (TTD v8.8+) OpenAPI integration & /playgy/{file_id} URL helpers.
+
+Verified against live TgtoDrive OpenAPI 3.0 specification (`GET /api/openapi/spec`):
+- Auth: `Authorization: Bearer <token>` (or Web `/api/login` + `/api/openapi/tokens` provisioning)
+- Configured STRM sync: `POST /api/strm-sync/run` with `{"source": "光鸭云盘"}`
+- Direct folder STRM sync: `POST /api/manual-strm-sync/run` with `{"provider": "guangya", "folder_id": "...", "strm_dir": "/app/strm"}`
+- Sync status polling: `GET /api/manual-strm-groups?provider=guangya`
+- Guangya token status / borrow: `GET /api/guangya/token/status` & `POST /api/guangya/openapi-token`
+"""
 
 from __future__ import annotations
 
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from time import sleep, time
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 import httpx
@@ -14,6 +23,7 @@ from avmedia.config import TgtoDriveConfig
 
 logger = logging.getLogger(__name__)
 
+# Matches both `/playgy/{file_id}` and `/playgy/{file_id}/{gcid}/{size}/{filename}`
 _PLAYGY_RE = re.compile(r"/playgy/([A-Za-z0-9_-]{6,})")
 
 
@@ -28,7 +38,7 @@ def read_strm_url(strm_path: str | Path) -> str:
 
 
 def extract_guangya_file_id(strm_url: str) -> str:
-    """Extract Guangya Cloud `file_id` from TgtoDrive `/playgy/{file_id}` or query string."""
+    """Extract Guangya Cloud `file_id` from TgtoDrive `/playgy/{file_id}/...` or query string."""
     if not strm_url:
         return ""
     m = _PLAYGY_RE.search(strm_url)
@@ -58,7 +68,7 @@ def rewrite_strm_play_url(strm_url: str, host_rewrite: str = "") -> str:
 
 
 class TgtoDriveClient:
-    """Client for checking TgtoDrive status and triggering Guangya STRM full/incremental sync."""
+    """Client for TgtoDrive v8.8+ OpenAPI: token provisioning, Guangya status, and STRM sync."""
 
     def __init__(
         self,
@@ -69,6 +79,8 @@ class TgtoDriveClient:
         self.config = config
         self._owns_client = http_client is None
         self._http = http_client or httpx.Client(timeout=20.0, follow_redirects=True)
+        self._bearer_token: str = config.openapi_token.strip()
+        self._logged_in_session: bool = False
 
     def close(self) -> None:
         if self._owns_client:
@@ -80,51 +92,173 @@ class TgtoDriveClient:
     def __exit__(self, *_: Any) -> None:
         self.close()
 
+    @property
+    def base_url(self) -> str:
+        return self.config.base_url.rstrip("/")
+
     def check_health(self) -> Dict[str, Any]:
-        """Check whether TgtoDrive Web/API port is reachable."""
-        base = self.config.base_url.rstrip("/")
+        """Check whether TgtoDrive Web/API port is reachable and inspect Guangya login state if authorized."""
         try:
-            resp = self._http.get(base, timeout=5.0)
-            return {
+            resp = self._http.get(f"{self.base_url}/login", timeout=5.0)
+            info: Dict[str, Any] = {
                 "reachable": resp.status_code < 500,
                 "status_code": resp.status_code,
-                "base_url": base,
+                "base_url": self.base_url,
             }
+            if info["reachable"] and (self._bearer_token or self.config.web_password):
+                gy_st = self.get_guangya_token_status()
+                if gy_st.get("success") and isinstance(gy_st.get("status"), dict):
+                    st = gy_st["status"]
+                    info["guangya_logged_in"] = bool(
+                        st.get("has_access_token") or st.get("has_refresh_token")
+                    )
+                    info["guangya_phone"] = st.get("phone_number", "")
+            return info
         except Exception as exc:
             return {
                 "reachable": False,
-                "base_url": base,
+                "base_url": self.base_url,
                 "error": str(exc),
             }
 
-    def trigger_strm_sync(self, *, full: bool = False) -> Dict[str, Any]:
-        """Trigger TgtoDrive STRM synchronization via configured OpenAPI endpoint.
+    def _login_web_session(self) -> bool:
+        """Authenticate session cookie via `POST /api/login` using configured Web credentials."""
+        if self._logged_in_session:
+            return True
+        if not self.config.web_username or not self.config.web_password:
+            return False
+        try:
+            resp = self._http.post(
+                f"{self.base_url}/api/login",
+                json={
+                    "username": self.config.web_username,
+                    "password": self.config.web_password,
+                },
+            )
+            data = resp.json() if resp.content else {}
+            if resp.status_code == 200 and data.get("success") is not False:
+                self._logged_in_session = True
+                return True
+            logger.warning("TgtoDrive Web 登录失败 (HTTP %d): %s", resp.status_code, data)
+        except Exception as exc:
+            logger.warning("连接 TgtoDrive /api/login 异常: %s", exc)
+        return False
 
-        If `openapi_token` is not configured, returns an informative skipped status
-        since TgtoDrive can also run its own scheduled/post-organize STRM sync into
-        `strm_output_dir`.
+    def ensure_bearer_token(self, token_name: str = "avmedia-nfo") -> str:
+        """Return configured OpenAPI Bearer Token, or auto-provision one via Web credentials."""
+        if self._bearer_token:
+            return self._bearer_token
+        if not self._login_web_session():
+            return ""
+        try:
+            resp = self._http.post(
+                f"{self.base_url}/api/openapi/tokens",
+                headers={
+                    "Origin": self.base_url,
+                    "Referer": f"{self.base_url}/openapi",
+                    "X-OpenAPI-Request": "1",
+                },
+                json={"name": token_name},
+            )
+            data = resp.json() if resp.content else {}
+            token = str(data.get("token") or "").strip()
+            if resp.status_code in {200, 201} and token:
+                self._bearer_token = token
+                self.config.openapi_token = token
+                logger.info("已通过 TgtoDrive 自动签发 OpenAPI 访问令牌 (%s)", token_name)
+                return token
+            logger.debug("自动创建 TgtoDrive OpenAPI 令牌未成功 (HTTP %d): %s", resp.status_code, data)
+        except Exception as exc:
+            logger.debug("自动创建 TgtoDrive OpenAPI 令牌异常: %s", exc)
+        return ""
+
+    def _auth_headers(self) -> Dict[str, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        token = self.ensure_bearer_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        elif self._login_web_session():
+            headers["Origin"] = self.base_url
+            headers["Referer"] = f"{self.base_url}/"
+        return headers
+
+    def get_guangya_token_status(self) -> Dict[str, Any]:
+        """Query `GET /api/guangya/token/status` on TgtoDrive."""
+        headers = self._auth_headers()
+        if "Authorization" not in headers and not self._logged_in_session:
+            return {"success": False, "error": "未配置 TTD OpenAPI 令牌或 Web 密码"}
+        try:
+            resp = self._http.get(f"{self.base_url}/api/guangya/token/status", headers=headers)
+            return resp.json()
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def fetch_guangya_token(self, *, force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+        """Borrow live primary Guangya `access_token` & `device_id` via `POST /api/guangya/openapi-token`.
+
+        Requires a valid TgtoDrive OpenAPI Bearer token (`ensure_bearer_token`).
         """
-        base = self.config.base_url.rstrip("/")
-        if not self.config.openapi_token:
+        token = self.ensure_bearer_token()
+        if not token:
+            return None
+        try:
+            resp = self._http.post(
+                f"{self.base_url}/api/guangya/openapi-token",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"force_refresh": force_refresh},
+            )
+            data = resp.json() if resp.content else {}
+            if resp.status_code == 200 and data.get("success") and data.get("access_token"):
+                return data
+        except Exception as exc:
+            logger.debug("从 TgtoDrive 获取光鸭 Token 失败: %s", exc)
+        return None
+
+    def trigger_strm_sync(
+        self,
+        *,
+        full: bool = False,
+        folder_ids: Optional[List[str]] = None,
+        wait: bool = False,
+        timeout_sec: int = 300,
+    ) -> Dict[str, Any]:
+        """Trigger TgtoDrive Guangya STRM generation.
+
+        - If `folder_ids` are supplied (e.g. organized `有番号` and `无番号` folder IDs on Guangya),
+          calls `POST /api/manual-strm-sync/run` directly for each folder so STRM files are written
+          straight into `<container_strm_dir>/<folder_name>` without requiring pre-saved TTD config!
+        - Otherwise calls `POST /api/strm-sync/run` with `{"source": "光鸭云盘"}`.
+        """
+        headers = self._auth_headers()
+        if "Authorization" not in headers and not self._logged_in_session:
             msg = (
-                "未配置 tgtodrive.openapi_token，跳过主动 API 触发；"
-                "请确保已在 TgtoDrive Web 界面开启光鸭云盘 STRM 自动/定时同步，或填入 OpenAPI 令牌。"
+                "未配置 tgtodrive.openapi_token 或 web_password，跳过主动 API 触发；"
+                "请在配置文件填入 TTD Web 密码或 OpenAPI 令牌。"
             )
             logger.info(msg)
             return {"triggered": False, "mode": "passive", "message": msg}
 
-        endpoint = "/" + self.config.sync_endpoint.lstrip("/")
-        url = f"{base}{endpoint}"
-        headers = {
-            "Authorization": f"Bearer {self.config.openapi_token}",
-            "X-API-Key": self.config.openapi_token,
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "drive": "guangya",
-            "mode": "full" if full else "incremental",
-            "full": full,
-        }
+        if folder_ids:
+            results: List[Dict[str, Any]] = []
+            for fid in folder_ids:
+                if not fid:
+                    continue
+                res = self.trigger_manual_folder_sync(
+                    fid,
+                    strm_dir=self.config.container_strm_dir,
+                    wait=wait,
+                    timeout_sec=timeout_sec,
+                )
+                results.append(res)
+            ok = all(r.get("triggered") for r in results) if results else False
+            return {
+                "triggered": ok,
+                "mode": "manual_folder_sync",
+                "tasks": results,
+            }
+
+        url = f"{self.base_url}/api/strm-sync/run"
+        payload = {"source": self.config.strm_source_name}
         try:
             resp = self._http.post(url, headers=headers, json=payload)
             data: Any
@@ -132,17 +266,103 @@ class TgtoDriveClient:
                 data = resp.json()
             except Exception:
                 data = resp.text[:500]
-            ok = 200 <= resp.status_code < 300
+            ok = 200 <= resp.status_code < 300 and (
+                not isinstance(data, dict) or data.get("success") is not False
+            )
             if ok:
-                logger.info("已触发 TgtoDrive STRM %s同步: %s", "全量" if full else "增量", data)
+                logger.info("已触发 TgtoDrive [%s] STRM 同步: %s", self.config.strm_source_name, data)
             else:
-                logger.warning("TgtoDrive STRM 同步接口返回 HTTP %s: %s", resp.status_code, data)
+                logger.warning("TgtoDrive /api/strm-sync/run 返回 HTTP %s: %s", resp.status_code, data)
             return {
                 "triggered": ok,
                 "status_code": resp.status_code,
-                "mode": "full" if full else "incremental",
+                "mode": "full" if full else "configured_sync",
                 "response": data,
             }
         except Exception as exc:
-            logger.error("调用 TgtoDrive OpenAPI (%s) 失败: %s", url, exc)
+            logger.error("调用 TgtoDrive /api/strm-sync/run 失败: %s", exc)
             return {"triggered": False, "error": str(exc)}
+
+    def trigger_manual_folder_sync(
+        self,
+        folder_id: str,
+        *,
+        strm_dir: Optional[str] = None,
+        wait: bool = True,
+        timeout_sec: int = 300,
+    ) -> Dict[str, Any]:
+        """Directly sync a Guangya `folder_id` into `<strm_dir>/<folder_name>` via `POST /api/manual-strm-sync/run`."""
+        headers = self._auth_headers()
+        target_strm_dir = strm_dir or self.config.container_strm_dir
+        url = f"{self.base_url}/api/manual-strm-sync/run"
+        payload = {
+            "provider": "guangya",
+            "folder_id": str(folder_id),
+            "strm_dir": target_strm_dir,
+        }
+        try:
+            resp = self._http.post(url, headers=headers, json=payload)
+            data = resp.json() if resp.content else {}
+            ok = resp.status_code in {200, 202} and data.get("success") is True
+            task_id = str(data.get("task_id") or "")
+            if not ok:
+                logger.warning(
+                    "TgtoDrive 直接目录同步请求未成功 (folder_id=%s, HTTP %d): %s",
+                    folder_id,
+                    resp.status_code,
+                    data,
+                )
+                return {
+                    "triggered": False,
+                    "folder_id": str(folder_id),
+                    "status_code": resp.status_code,
+                    "response": data,
+                }
+
+            logger.info("已提交 TgtoDrive 目录增量 STRM 同步 (folder_id=%s, task_id=%s)", folder_id, task_id)
+            out: Dict[str, Any] = {
+                "triggered": True,
+                "folder_id": str(folder_id),
+                "task_id": task_id,
+                "response": data,
+            }
+            if wait and task_id:
+                out["task_final"] = self.wait_for_manual_task(task_id, timeout_sec=timeout_sec)
+            return out
+        except Exception as exc:
+            logger.error("调用 TgtoDrive /api/manual-strm-sync/run 异常: %s", exc)
+            return {"triggered": False, "folder_id": str(folder_id), "error": str(exc)}
+
+    def wait_for_manual_task(self, task_id: str, *, timeout_sec: int = 300) -> Dict[str, Any]:
+        """Poll `GET /api/manual-strm-groups?provider=guangya` until `tasks[task_id]` completes."""
+        headers = self._auth_headers()
+        deadline = time() + timeout_sec
+        while time() < deadline:
+            try:
+                resp = self._http.get(
+                    f"{self.base_url}/api/manual-strm-groups",
+                    params={"provider": "guangya"},
+                    headers=headers,
+                )
+                data = resp.json() if resp.content else {}
+                tasks = data.get("tasks") if isinstance(data, dict) else {}
+                if isinstance(tasks, dict) and task_id in tasks:
+                    t_info = tasks[task_id]
+                    if isinstance(t_info, dict):
+                        status = str(t_info.get("status") or t_info.get("state") or "").lower()
+                        running = t_info.get("running")
+                        if running is False or status in {
+                            "completed",
+                            "success",
+                            "succeeded",
+                            "done",
+                            "finished",
+                            "failed",
+                            "error",
+                            "cancelled",
+                        }:
+                            return t_info
+            except Exception as exc:
+                logger.debug("轮询 TgtoDrive 任务状态异常 (%s): %s", task_id, exc)
+            sleep(2.0)
+        return {"status": "timeout", "task_id": task_id}

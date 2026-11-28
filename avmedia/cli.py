@@ -79,13 +79,28 @@ def cmd_organize(
 
 @app.command("sync-strm")
 def cmd_sync_strm(
-    full: bool = typer.Option(False, "--full", help="触发全量 STRM 生成（默认增量更新）"),
+    full: bool = typer.Option(False, "--full", help="触发全量已配置 STRM 生成（默认直接增量同步整理目录）"),
+    wait: bool = typer.Option(True, "--wait/--no-wait", help="等待 TgtoDrive 目录增量同步完成"),
     config: Optional[Path] = typer.Option(None, "--config", "-c", help="配置文件路径"),
 ) -> None:
-    """阶段二：调用 TgtoDrive (TTD) 接口触发光鸭网盘 STRM 全量或增量生成。"""
+    """阶段二：调用 TgtoDrive (TTD) OpenAPI 触发光鸭网盘 STRM 全量或按目录增量生成。"""
     cfg = _boot(config)
+    folder_ids: list[str] = []
+    if not full and cfg.organize.target_root_dir:
+        try:
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                root_id = cloud.resolve_dir_id(cfg.organize.target_root_dir, create_if_missing=False)
+                if root_id:
+                    folder_ids = [d.file_id for d in cloud.list_dir(root_id) if d.is_dir]
+        except Exception as exc:
+            logger.debug("解析光鸭整理根目录跳过: %s", exc)
+
     with TgtoDriveClient(cfg.tgtodrive) as ttd:
-        res = ttd.trigger_strm_sync(full=full)
+        res = ttd.trigger_strm_sync(
+            full=full,
+            folder_ids=folder_ids or None,
+            wait=wait and bool(folder_ids),
+        )
         console.print_json(json.dumps(res, ensure_ascii=False))
 
 
@@ -124,12 +139,19 @@ def cmd_pipeline(
     cfg = _boot(config)
     db = StateDatabase(cfg.schedule.state_db_path)
     summary: dict[str, object] = {}
+    folder_ids: list[str] = []
 
     with GuangyaCloudService(cfg.guangya) as cloud:
         if cfg.organize.enabled:
-            summary["organize"] = CloudOrganizer(cfg.organize, cloud, db).run().to_dict()
+            org_rep = CloudOrganizer(cfg.organize, cloud, db).run()
+            summary["organize"] = org_rep.to_dict()
+            folder_ids = list(org_rep.top_dir_ids.values())
         with TgtoDriveClient(cfg.tgtodrive) as ttd:
-            summary["ttd_sync"] = ttd.trigger_strm_sync(full=False)
+            summary["ttd_sync"] = ttd.trigger_strm_sync(
+                full=False,
+                folder_ids=folder_ids or None,
+                wait=bool(folder_ids),
+            )
         if cfg.scraper.enabled:
             with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
                 summary["scrape"] = pipe.run().to_dict()

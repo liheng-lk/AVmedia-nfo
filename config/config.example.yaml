@@ -82,11 +82,13 @@ organize:
 
 tgtodrive:
   base_url: "http://127.0.0.1:12366"
-  openapi_token: ""         # 在 TgtoDrive「系统工具 → 实用工具 → OpenAPI」创建令牌填入，可联动自动同步
+  openapi_token: ""         # 在 TgtoDrive「系统工具 → 实用工具 → OpenAPI」创建的令牌；若填写下方账号密码也可自动签发
   web_username: "admin"
   web_password: ""
-  sync_endpoint: "/api/open/strm/sync"
+  strm_source_name: "光鸭云盘"
+  container_strm_dir: "/app/strm"
   strm_output_dir: "/media/adult"
+  borrow_guangya_token: true
   play_url_host_rewrite: "" # 如需容器内改写 STRM 播放域名，可填如 "http://127.0.0.1:12366"
 
 scraper:

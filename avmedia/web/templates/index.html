@@ -169,6 +169,7 @@
           <button class="btn success" onclick="runTask('/api/tasks/pipeline', {})">执行完整自动化流水线</button>
         </div>
         <div id="taskBanner" style="margin-top:14px; font-size:13px; color:#93c5fd;"></div>
+        <pre id="taskResultBox" class="log-box" style="display:none; height:220px; margin-top:10px;"></pre>
       </div>
     </div>
 
@@ -177,7 +178,7 @@
       <div class="form-grid">
         <div class="card">
           <h2>方式一：光鸭官方扫码登录 (推荐)</h2>
-          <p class="hint">调用光鸭官方 OAuth 设备授权接口，手机光鸭云盘 App 扫码确认后自动保存并续期 refresh_token。</p>
+          <p class="hint">调用光鸭官方 OAuth 设备授权接口，手机光鸭云盘 App 扫码确认后自动保存并同步至 TgtoDrive。</p>
           <button class="btn" onclick="startQrLogin()">生成登录二维码</button>
           <div id="qrContainer" class="qr-box" style="display:none;">
             <img id="qrImg" src="" alt="QR Code" />
@@ -240,6 +241,7 @@
           <div><label>本地 STRM 媒体库根目录</label><input id="cfgStrmDir" type="text" /></div>
           <div><label>刮削代理 (HTTP/SOCKS5，可留空)</label><input id="cfgProxy" type="text" /></div>
           <div><label>TgtoDrive 地址</label><input id="cfgTtdUrl" type="text" /></div>
+          <div><label>TgtoDrive Web 密码 (自动签发 OpenAPI 令牌)</label><input id="cfgTtdPassword" type="password" /></div>
           <div><label>TgtoDrive OpenAPI 令牌 (可选)</label><input id="cfgTtdToken" type="text" /></div>
           <div><label>Emby 地址</label><input id="cfgEmbyUrl" type="text" /></div>
           <div><label>Emby API Key (可选自动刷库)</label><input id="cfgEmbyKey" type="text" /></div>
@@ -339,6 +341,7 @@
         }
 
         const tb = document.getElementById('taskBanner');
+        const trBox = document.getElementById('taskResultBox');
         if (s.task.running) {
           tb.textContent = '⏳ 正在执行任务：' + s.task.current_task;
         } else if (s.task.last_result) {
@@ -346,6 +349,10 @@
           tb.textContent = lr.ok
             ? ('✅ 最近任务完成：' + lr.task)
             : ('❌ 最近任务异常：' + lr.task + ' - ' + lr.error);
+          if (lr.data) {
+            trBox.style.display = 'block';
+            trBox.textContent = JSON.stringify(lr.data, null, 2);
+          }
         } else {
           tb.textContent = '当前空闲';
         }
@@ -457,6 +464,7 @@
         document.getElementById('cfgStrmDir').value = currentCfg.scraper.strm_library_dir || '';
         document.getElementById('cfgProxy').value = currentCfg.scraper.proxy || '';
         document.getElementById('cfgTtdUrl').value = currentCfg.tgtodrive.base_url || '';
+        document.getElementById('cfgTtdPassword').value = currentCfg.tgtodrive.web_password || '';
         document.getElementById('cfgTtdToken').value = currentCfg.tgtodrive.openapi_token || '';
         document.getElementById('cfgEmbyUrl').value = currentCfg.emby.server_url || '';
         document.getElementById('cfgEmbyKey').value = currentCfg.emby.api_key || '';
@@ -477,6 +485,7 @@
         cfg.tgtodrive.strm_output_dir = cfg.scraper.strm_library_dir;
         cfg.scraper.proxy = document.getElementById('cfgProxy').value.trim();
         cfg.tgtodrive.base_url = document.getElementById('cfgTtdUrl').value.trim();
+        cfg.tgtodrive.web_password = document.getElementById('cfgTtdPassword').value;
         cfg.tgtodrive.openapi_token = document.getElementById('cfgTtdToken').value.trim();
         cfg.emby.server_url = document.getElementById('cfgEmbyUrl').value.trim();
         cfg.emby.api_key = document.getElementById('cfgEmbyKey').value.trim();

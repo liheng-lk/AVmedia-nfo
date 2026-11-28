@@ -142,7 +142,7 @@ class CloudOrganizeConfig(BaseModel):
 
 
 class TgtoDriveConfig(BaseModel):
-    """阶段二：TgtoDrive (TTD) STRM 生成联动配置."""
+    """阶段二：TgtoDrive (TTD) STRM 生成联动配置（已对齐 TTD v8.8+ 真实 OpenAPI）."""
 
     base_url: str = Field(
         default="http://127.0.0.1:12366",
@@ -150,17 +150,25 @@ class TgtoDriveConfig(BaseModel):
     )
     openapi_token: str = Field(
         default="",
-        description="TgtoDrive「系统工具 → 实用工具 → OpenAPI」中创建的访问令牌（可选，用于自动触发同步）",
+        description="TgtoDrive「系统工具 → 实用工具 → OpenAPI」创建的 Bearer 令牌（留空且填了账号密码时支持自动创建）",
     )
-    web_username: str = Field(default="admin", description="TgtoDrive Web 登录账号（可选备用触发）")
-    web_password: str = Field(default="", description="TgtoDrive Web 登录密码（可选备用触发）")
-    sync_endpoint: str = Field(
-        default="/api/open/strm/sync",
-        description="TgtoDrive 触发 STRM 同步的 OpenAPI 路径（可在 TTD OpenAPI 页面核对自定义）",
+    web_username: str = Field(default="admin", description="TgtoDrive Web 登录账号（用于自动签发 OpenAPI 令牌或会话调用）")
+    web_password: str = Field(default="", description="TgtoDrive Web 登录密码")
+    strm_source_name: str = Field(
+        default="光鸭云盘",
+        description="POST /api/strm-sync/run 使用的网盘来源名称（TTD 固定为 '光鸭云盘'）",
+    )
+    container_strm_dir: str = Field(
+        default="/app/strm",
+        description="TgtoDrive 容器内挂载的 STRM 根目录（用于 POST /api/manual-strm-sync/run 直接按目录增量同步）",
     )
     strm_output_dir: str = Field(
         default="/media/adult",
         description="TgtoDrive 输出 STRM 的本地目录（与阶段三扫描目录共享挂载）",
+    )
+    borrow_guangya_token: bool = Field(
+        default=True,
+        description="当本地未配置光鸭凭证时，允许通过 TTD OpenAPI (/api/guangya/openapi-token) 复用 TTD 已登录的光鸭主号 Token",
     )
     play_url_host_rewrite: str = Field(
         default="",
@@ -314,6 +322,10 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         cfg.tgtodrive.strm_output_dir = strm_dir
     if os.environ.get("AVMEDIA_TTD_URL"):
         cfg.tgtodrive.base_url = os.environ["AVMEDIA_TTD_URL"]
+    if os.environ.get("AVMEDIA_TTD_USER"):
+        cfg.tgtodrive.web_username = os.environ["AVMEDIA_TTD_USER"]
+    if os.environ.get("AVMEDIA_TTD_PASSWORD"):
+        cfg.tgtodrive.web_password = os.environ["AVMEDIA_TTD_PASSWORD"]
     if os.environ.get("AVMEDIA_EMBY_URL"):
         cfg.emby.server_url = os.environ["AVMEDIA_EMBY_URL"]
     if os.environ.get("AVMEDIA_EMBY_API_KEY"):

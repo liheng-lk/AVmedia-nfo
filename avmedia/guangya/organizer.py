@@ -52,6 +52,7 @@ class OrganizeReport:
     organized_uncoded: int = 0
     skipped: int = 0
     errors: int = 0
+    top_dir_ids: Dict[str, str] = field(default_factory=dict)
     actions: List[OrganizeAction] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, object]:
@@ -63,6 +64,7 @@ class OrganizeReport:
             "organized_uncoded": self.organized_uncoded,
             "skipped": self.skipped,
             "errors": self.errors,
+            "top_dir_ids": dict(self.top_dir_ids),
             "actions": [a.__dict__ for a in self.actions[-200:]],
         }
 
@@ -163,6 +165,14 @@ class CloudOrganizer:
                     is_dry=is_dry,
                     report=report,
                 )
+
+        if not is_dry and self.config.organize_folders and target_root_id:
+            try:
+                for child in self.cloud.list_dir(target_root_id):
+                    if child.is_dir:
+                        report.top_dir_ids[child.name] = child.file_id
+            except Exception as exc:
+                logger.debug("读取整理根目录子文件夹列表跳过: %s", exc)
 
         logger.info(
             "网盘整理完成 (dry_run=%s): 扫描视频=%d, 过滤删除小文件=%d, 有番号归档=%d, 无番号归档=%d, 跳过=%d, 错误=%d",
