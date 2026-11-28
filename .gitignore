@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime & Secrets
+.env
+config/config.yaml
+data/
+logs/
+media/
+tgtodrive/
+emby/
+*.db
+*.db-journal
+*.db-wal
+guangya_auth.json
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

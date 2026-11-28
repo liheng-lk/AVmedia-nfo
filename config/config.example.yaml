@@ -1,0 +1,151 @@
+# ==============================================================================
+# AVmedia-nfo 核心配置文件模板 (复制为 config/config.yaml 后修改，首次启动会自动生成)
+# 核心约束：
+#   1. 阶段一只在光鸭云盘做目录与文件名整理，绝不在网盘生成 NFO 或海报
+#   2. 阶段二使用 TgtoDrive 生成本地 STRM 文件
+#   3. 阶段三只对本地 STRM 目录进行元数据刮削、海报生成与无番号 ffmpeg 关键帧截图
+#   4. 阶段四输出完美兼容 Emby「NFO 读取器优先」模式
+# ==============================================================================
+
+guangya:
+  client_id: "aMe-8VSlkrbQXpUR"
+  auth_file: "/app/data/guangya_auth.json"
+  access_token: ""
+  refresh_token: ""
+  phone_number: ""          # 例如 "+86 13800138000"（扫码登录可留空）
+  request_interval_sec: 0.35
+  max_retries: 3
+  timeout_sec: 20.0
+
+organize:
+  enabled: true
+  dry_run: false            # 首次运行建议设为 true 预览整理计划，确认无误后改为 false
+  source_dirs:
+    - "/待整理"             # 支持填写光鸭网盘目录路径（如 "/待整理"）或 19 位目录 fileId
+  target_root_dir: "/AV整理库"
+  video_extensions:
+    - ".mp4"
+    - ".mkv"
+    - ".avi"
+    - ".wmv"
+    - ".mov"
+    - ".ts"
+    - ".m2ts"
+    - ".iso"
+    - ".flv"
+    - ".rmvb"
+    - ".webm"
+    - ".m4v"
+
+  # 1) 小文件过滤（移入光鸭回收站）
+  enable_small_file_filter: true
+  min_video_size_mb: 120.0
+  ad_filename_keywords:
+    - "宣传"
+    - "澳门新葡京"
+    - "裸聊"
+    - "社区最新地址"
+    - "网址发布"
+  ad_keyword_max_size_mb: 300.0
+
+  # 2) 番号识别与标准化重命名
+  enable_rename: true
+  fc2_prefix_style: "FC2"   # 可选 "FC2" (FC2-1234567) 或 "FC2-PPV" (FC2-PPV-1234567)
+  coded_filename_template: "{code}{part}{sub}.{ext}"
+  keep_chinese_sub_suffix: false
+
+  # 3) 网盘分类归档目录规则（TgtoDrive 同步此目录后即可 1:1 映射到本地 /media/adult）
+  organize_folders: true
+  coded_dir_template: "有番号/{code}"                 # 也可改为 "有番号/{maker}/{code}" 或 "有番号/{actor}/{code}"
+  uncoded_dir_template: "无番号/未知-{date}-{seq:03d}"
+  uncoded_filename_template: "video.{ext}"
+  maker_prefix_map:
+    SSIS: "S1"
+    SONE: "S1"
+    SSNI: "S1"
+    IPX: "IdeaPocket"
+    IPZZ: "IdeaPocket"
+    MIDV: "MOODYZ"
+    MIDA: "MOODYZ"
+    STARS: "SOD"
+    START: "SOD"
+    ABW: "Prestige"
+    ABF: "Prestige"
+    PRED: "Premium"
+    JUL: "Madonna"
+    ADN: "Attackers"
+    CAWD: "kawaii"
+    FC2: "FC2"
+    HEYZO: "HEYZO"
+  actor_keyword_map: {}
+  custom_code_regexes: []
+
+tgtodrive:
+  base_url: "http://127.0.0.1:12366"
+  openapi_token: ""         # 在 TgtoDrive「系统工具 → 实用工具 → OpenAPI」创建令牌填入，可联动自动同步
+  web_username: "admin"
+  web_password: ""
+  sync_endpoint: "/api/open/strm/sync"
+  strm_output_dir: "/media/adult"
+  play_url_host_rewrite: "" # 如需容器内改写 STRM 播放域名，可填如 "http://127.0.0.1:12366"
+
+scraper:
+  enabled: true
+  strm_library_dir: "/media/adult"
+  organize_loose_strm: true
+  coded_subdir: "有番号"
+  uncoded_subdir: "无番号"
+  incremental: true
+
+  # 多源刮削配置
+  providers:
+    - "javbus"
+    - "javdb"
+    - "fc2"
+    - "airav"
+  proxy: ""                 # 例如 "http://127.0.0.1:7890"
+  javbus_base_url: "https://www.javbus.com"
+  javdb_base_url: "https://javdb.com"
+  javdb_cookie: ""
+  metatube_url: ""
+  metatube_token: ""
+  request_delay_sec: 1.0
+  timeout_sec: 20.0
+
+  # 海报与演员图配置
+  download_poster: true
+  download_fanart: true
+  download_actor_avatars: false
+  crop_poster_from_fanart: true
+  poster_aspect_ratio: 0.70
+
+  # Emby NFO 标准配置
+  nfo_title_template: "{code} {title}"
+  nfo_lockdata: false
+  also_write_movie_nfo: false
+
+  # 无番号 STRM 关键帧截图与待人工完善配置
+  ffmpeg_bin: "ffmpeg"
+  ffprobe_bin: "ffprobe"
+  screenshot_timestamps_sec: [90, 30, 5, 1]
+  screenshot_copy_as_fanart: false
+  guangya_direct_url_fallback: true
+  unknown_default_plot: "未知"
+  unknown_pending_tag: "待人工完善"
+
+emby:
+  enabled: false
+  server_url: "http://127.0.0.1:8096"
+  api_key: ""
+  library_id: ""
+
+schedule:
+  enable_scheduler: false
+  organize_cron: "0 */6 * * *"
+  scrape_cron: "20 */2 * * *"
+  web_host: "0.0.0.0"
+  web_port: 8090
+  web_access_token: ""
+  state_db_path: "/app/data/state.db"
+  log_level: "INFO"
+  log_file: "/app/logs/avmedia.log"

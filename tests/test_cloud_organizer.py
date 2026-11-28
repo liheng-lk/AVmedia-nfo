@@ -1,0 +1,199 @@
+"""Tests for Stage 1 Guangya Cloud Organizer (verifies filtering, renaming, archiving, and no-NFO rule)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from avmedia.config import CloudOrganizeConfig, GuangyaConfig
+from avmedia.database import StateDatabase
+from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaCredentials
+from avmedia.guangya.client import GuangyaCloudService
+from avmedia.guangya.organizer import CloudOrganizer
+
+
+class FakeGuangyaSDK:
+    """In-memory fake GuangyaClient simulating Guangya Cloud folder & file operations."""
+
+    def __init__(self) -> None:
+        self.token = "fake_access_token"
+        self.refresh_token_value = "fake_refresh_token"
+        self._next_id = 5000
+        # Map node_id -> dict(fileId, fileName, parentId, fileSize, resType, fileType)
+        self.nodes: Dict[str, Dict[str, Any]] = {
+            "100": {
+                "fileId": "100",
+                "fileName": "待整理",
+                "parentId": "",
+                "fileSize": 0,
+                "resType": 2,
+                "fileType": 0,
+            },
+            "101": {
+                "fileId": "101",
+                "fileName": "小广告宣传片.mp4",
+                "parentId": "100",
+                "fileSize": 25 * 1024 * 1024,  # 25 MB -> should be deleted
+                "resType": 1,
+                "fileType": 2,
+            },
+            "102": {
+                "fileId": "102",
+                "fileName": "hhd800.com@ssis00123-C_1080p.mp4",
+                "parentId": "100",
+                "fileSize": 1800 * 1024 * 1024,  # 1.8 GB -> SSIS-123.mp4
+                "resType": 1,
+                "fileType": 2,
+            },
+            "103": {
+                "fileId": "103",
+                "fileName": "FC2-PPV-7654321.mkv",
+                "parentId": "100",
+                "fileSize": 950 * 1024 * 1024,  # 950 MB -> FC2-7654321.mkv
+                "resType": 1,
+                "fileType": 2,
+            },
+            "104": {
+                "fileId": "104",
+                "fileName": "周末自拍无编号高清.mp4",
+                "parentId": "100",
+                "fileSize": 600 * 1024 * 1024,  # 600 MB -> 无番号/未知-YYYYMMDD-001/video.mp4
+                "resType": 1,
+                "fileType": 2,
+            },
+        }
+        self.deleted_ids: List[str] = []
+        self.uploaded_files: List[str] = []
+
+    def close(self) -> None:
+        pass
+
+    def fs_files(
+        self,
+        parent_id: Optional[str] = None,
+        page: int = 0,
+        page_size: int = 100,
+        **_: Any,
+    ) -> Dict[str, Any]:
+        pid = "" if parent_id is None else str(parent_id)
+        items = [n for n in self.nodes.values() if n["parentId"] == pid and n["fileId"] not in self.deleted_ids]
+        start = page * page_size
+        return {"data": {"list": items[start : start + page_size]}}
+
+    def fs_create_dir(
+        self,
+        dir_name: str,
+        parent_id: Optional[str] = None,
+        fail_if_name_exist: bool = True,
+    ) -> Dict[str, Any]:
+        pid = "" if parent_id is None else str(parent_id)
+        for n in self.nodes.values():
+            if n["parentId"] == pid and n["fileName"] == dir_name and n["resType"] == 2:
+                return {"data": {"fileId": n["fileId"]}}
+        self._next_id += 1
+        fid = str(self._next_id)
+        self.nodes[fid] = {
+            "fileId": fid,
+            "fileName": dir_name,
+            "parentId": pid,
+            "fileSize": 0,
+            "resType": 2,
+            "fileType": 0,
+        }
+        return {"data": {"fileId": fid}}
+
+    def fs_rename(self, file_id: str, new_name: str) -> Dict[str, Any]:
+        self.nodes[str(file_id)]["fileName"] = new_name
+        return {"msg": "success"}
+
+    def fs_move(self, file_ids: List[str], parent_id: Optional[str] = None) -> Dict[str, Any]:
+        pid = "" if parent_id is None else str(parent_id)
+        for fid in file_ids:
+            self.nodes[str(fid)]["parentId"] = pid
+        return {"msg": "success"}
+
+    def fs_delete(self, file_ids: List[str]) -> Dict[str, Any]:
+        for fid in file_ids:
+            self.deleted_ids.append(str(fid))
+        return {"msg": "success"}
+
+    def file_upload(self, file_path: str, parent_id: Optional[int] = None) -> Dict[str, Any]:
+        self.uploaded_files.append(file_path)
+        raise AssertionError("Violation of core constraint: Cloud Organizer must NEVER upload files!")
+
+
+def _make_service(tmp_path: Path, sdk: FakeGuangyaSDK) -> GuangyaCloudService:
+    gcfg = GuangyaConfig(
+        auth_file=str(tmp_path / "auth.json"),
+        access_token="fake_access_token",
+        refresh_token="fake_refresh_token",
+        request_interval_sec=0.0,
+    )
+    auth = GuangyaAuthenticator(gcfg)
+    auth.creds = GuangyaCredentials(
+        access_token="fake_access_token",
+        refresh_token="fake_refresh_token",
+    )
+    return GuangyaCloudService(gcfg, authenticator=auth, sdk_client=sdk)  # type: ignore[arg-type]
+
+
+def test_cloud_organizer_dry_run_does_not_mutate(tmp_path: Path) -> None:
+    sdk = FakeGuangyaSDK()
+    cloud = _make_service(tmp_path, sdk)
+    db = StateDatabase(tmp_path / "state.db")
+    ocfg = CloudOrganizeConfig(
+        dry_run=True,
+        source_dirs=["/待整理"],
+        target_root_dir="/AV整理库",
+        min_video_size_mb=100.0,
+    )
+
+    report = CloudOrganizer(ocfg, cloud, db).run()
+    assert report.dry_run is True
+    assert report.scanned_videos == 4
+    assert report.deleted_small == 1
+    assert report.organized_coded == 2
+    assert report.organized_uncoded == 1
+    # Verify cloud state untouched in dry-run
+    assert sdk.deleted_ids == []
+    assert sdk.nodes["102"]["fileName"] == "hhd800.com@ssis00123-C_1080p.mp4"
+
+
+def test_cloud_organizer_executes_cleanly_without_nfo_on_cloud(tmp_path: Path) -> None:
+    sdk = FakeGuangyaSDK()
+    cloud = _make_service(tmp_path, sdk)
+    db = StateDatabase(tmp_path / "state.db")
+    ocfg = CloudOrganizeConfig(
+        dry_run=False,
+        source_dirs=["/待整理"],
+        target_root_dir="/AV整理库",
+        min_video_size_mb=100.0,
+    )
+
+    report = CloudOrganizer(ocfg, cloud, db).run()
+    assert report.errors == 0
+    assert report.deleted_small == 1
+    assert "101" in sdk.deleted_ids
+    assert report.organized_coded == 2
+    assert report.organized_uncoded == 1
+
+    # Check standardized filenames on Cloud
+    assert sdk.nodes["102"]["fileName"] == "SSIS-123.mp4"
+    assert sdk.nodes["103"]["fileName"] == "FC2-7654321.mkv"
+    assert sdk.nodes["104"]["fileName"] == "video.mp4"
+
+    # Verify NO .nfo or .jpg exists anywhere on Cloud
+    for node in sdk.nodes.values():
+        assert not node["fileName"].endswith((".nfo", ".jpg", ".png"))
+    assert sdk.uploaded_files == []
+
+    # Verify manifest recorded original uncoded filename & Chinese sub flag
+    m_coded = db.lookup_manifest(file_id="102")
+    assert m_coded is not None
+    assert m_coded["code"] == "SSIS-123"
+    assert m_coded["has_chinese_sub"] == 1
+
+    m_uncoded = db.lookup_manifest(file_id="104")
+    assert m_uncoded is not None
+    assert m_uncoded["original_name"] == "周末自拍无编号高清.mp4"
+    assert m_uncoded["folder_name"].startswith("未知-")

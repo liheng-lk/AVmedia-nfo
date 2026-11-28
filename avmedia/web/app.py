@@ -1,0 +1,383 @@
+"""FastAPI application for Guangya Auth, Config management, Pipeline execution, and Unknown review."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from threading import Lock, Thread
+from typing import Any, Callable, Dict, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel
+
+from avmedia.config import AppConfig, load_config, resolve_config_path, save_config
+from avmedia.database import StateDatabase
+from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaAuthError
+from avmedia.guangya.client import GuangyaCloudService
+from avmedia.guangya.organizer import CloudOrganizer
+from avmedia.scraper.pipeline import LocalStrmPipeline
+from avmedia.ttd.client import TgtoDriveClient
+from avmedia.utils.logging_setup import RING_LOG_HANDLER
+
+logger = logging.getLogger(__name__)
+
+TEMPLATE_PATH = Path(__file__).parent / "templates" / "index.html"
+
+
+class SmsSendRequest(BaseModel):
+    phone_number: str
+    captcha_token: Optional[str] = None
+
+
+class SmsVerifyRequest(BaseModel):
+    phone_number: str
+    verification_id: str
+    verification_code: str
+    captcha_token: str
+
+
+class QrPollRequest(BaseModel):
+    device_code: str
+
+
+class ManualTokenRequest(BaseModel):
+    access_token: str = ""
+    refresh_token: str = ""
+
+
+class OrganizeTaskRequest(BaseModel):
+    dry_run: Optional[bool] = None
+
+
+class TtdSyncRequest(BaseModel):
+    full: bool = False
+
+
+class ScrapeTaskRequest(BaseModel):
+    incremental: Optional[bool] = None
+
+
+class PromoteUnknownRequest(BaseModel):
+    strm_path: str
+    code: str
+
+
+def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
+    """Create FastAPI web console bound to `config_path`."""
+    cfg_file = resolve_config_path(config_path)
+    task_lock = Lock()
+    task_state: Dict[str, Any] = {
+        "running": False,
+        "current_task": "",
+        "last_result": None,
+    }
+
+    def get_cfg() -> AppConfig:
+        return load_config(cfg_file)
+
+    def get_db(cfg: AppConfig) -> StateDatabase:
+        return StateDatabase(cfg.schedule.state_db_path)
+
+    def verify_token(
+        x_access_token: Optional[str] = Header(default=None),
+        token: Optional[str] = Query(default=None),
+    ) -> None:
+        cfg = get_cfg()
+        expected = cfg.schedule.web_access_token.strip()
+        if not expected:
+            return
+        provided = (x_access_token or token or "").strip()
+        if provided != expected:
+            raise HTTPException(status_code=401, detail="无效的 Web 访问令牌 (X-Access-Token)")
+
+    app = FastAPI(
+        title="AVmedia-nfo 控制台",
+        version="0.1.0",
+        description="光鸭云盘整理 + TgtoDrive STRM + 本地刮削与 Emby NFO 管理服务",
+    )
+
+    def _run_background(task_name: str, job_fn: Callable[[], Any]) -> Dict[str, Any]:
+        if not task_lock.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409,
+                detail=f"已有任务正在运行中: {task_state.get('current_task')}",
+            )
+        task_state["running"] = True
+        task_state["current_task"] = task_name
+
+        def _worker() -> None:
+            try:
+                res = job_fn()
+                task_state["last_result"] = {"task": task_name, "ok": True, "data": res}
+            except Exception as exc:
+                logger.exception("后台任务 [%s] 执行失败", task_name)
+                task_state["last_result"] = {"task": task_name, "ok": False, "error": str(exc)}
+            finally:
+                task_state["running"] = False
+                task_state["current_task"] = ""
+                task_lock.release()
+
+        Thread(target=_worker, daemon=True).start()
+        return {"started": True, "task": task_name}
+
+    @app.get("/", response_class=HTMLResponse)
+    def index_page() -> HTMLResponse:
+        return HTMLResponse(TEMPLATE_PATH.read_text(encoding="utf-8"))
+
+    @app.get("/api/health")
+    def health() -> Dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/status", dependencies=[Depends(verify_token)])
+    def system_status() -> Dict[str, Any]:
+        cfg = get_cfg()
+        db = get_db(cfg)
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            guangya_info = {
+                "configured": auth.creds.is_configured,
+                "has_refresh_token": bool(auth.creds.refresh_token),
+                "nickname": auth.creds.nickname,
+                "user_id": auth.creds.user_id,
+                "phone": auth.creds.phone,
+            }
+        finally:
+            auth.close()
+
+        with TgtoDriveClient(cfg.tgtodrive) as ttd:
+            ttd_health = ttd.check_health()
+
+        return {
+            "stats": db.stats(),
+            "guangya": guangya_info,
+            "tgtodrive": ttd_health,
+            "task": dict(task_state),
+        }
+
+    # ------------------------------------------------------------------
+    # Official Guangya Login Endpoints (QR Code + SMS + Manual Token)
+    # ------------------------------------------------------------------
+    @app.post("/api/auth/qrcode/start", dependencies=[Depends(verify_token)])
+    def auth_qr_start() -> Dict[str, Any]:
+        cfg = get_cfg()
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            session = auth.qrcode_start()
+            return {
+                "device_code": session["device_code"],
+                "qr_image_data_url": session["qr_image_data_url"],
+                "verification_uri_complete": session["verification_uri_complete"],
+                "expires_in": session["expires_in"],
+                "interval": session["interval"],
+            }
+        except GuangyaAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            auth.close()
+
+    @app.post("/api/auth/qrcode/poll", dependencies=[Depends(verify_token)])
+    def auth_qr_poll(req: QrPollRequest) -> Dict[str, Any]:
+        cfg = get_cfg()
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            return auth.qrcode_poll(req.device_code)
+        except GuangyaAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            auth.close()
+
+    @app.post("/api/auth/sms/send", dependencies=[Depends(verify_token)])
+    def auth_sms_send(req: SmsSendRequest) -> Dict[str, Any]:
+        cfg = get_cfg()
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            return auth.sms_send_code(req.phone_number, captcha_token=req.captcha_token)
+        except GuangyaAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            auth.close()
+
+    @app.post("/api/auth/sms/verify", dependencies=[Depends(verify_token)])
+    def auth_sms_verify(req: SmsVerifyRequest) -> Dict[str, Any]:
+        cfg = get_cfg()
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            creds = auth.sms_verify_and_signin(
+                phone_number=req.phone_number,
+                verification_id=req.verification_id,
+                verification_code=req.verification_code,
+                captcha_token=req.captcha_token,
+            )
+            return {
+                "status": "authorized",
+                "nickname": creds.nickname,
+                "user_id": creds.user_id,
+                "phone": creds.phone,
+            }
+        except GuangyaAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            auth.close()
+
+    @app.post("/api/auth/token", dependencies=[Depends(verify_token)])
+    def auth_save_manual_token(req: ManualTokenRequest) -> Dict[str, Any]:
+        if not req.access_token.strip() and not req.refresh_token.strip():
+            raise HTTPException(status_code=400, detail="access_token 或 refresh_token 至少填写一项")
+        cfg = get_cfg()
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            if req.access_token.strip():
+                auth.creds.access_token = req.access_token.strip().removeprefix("Bearer ").strip()
+            if req.refresh_token.strip():
+                auth.creds.refresh_token = req.refresh_token.strip()
+            if auth.creds.refresh_token and not auth.creds.access_token:
+                auth.refresh_access_token()
+            else:
+                auth.save_credentials()
+            return {"status": "saved", "configured": auth.creds.is_configured}
+        except GuangyaAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            auth.close()
+
+    # ------------------------------------------------------------------
+    # Configuration Read / Write
+    # ------------------------------------------------------------------
+    @app.get("/api/config", dependencies=[Depends(verify_token)])
+    def read_config_api() -> Dict[str, Any]:
+        return get_cfg().model_dump(mode="json")
+
+    @app.put("/api/config", dependencies=[Depends(verify_token)])
+    def update_config_api(payload: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            validated = AppConfig.model_validate(payload)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
+        save_config(validated, cfg_file)
+        logger.info("已通过 Web 控制台保存配置文件: %s", cfg_file)
+        return {"saved": True, "config": validated.model_dump(mode="json")}
+
+    # ------------------------------------------------------------------
+    # Stage 1 / 2 / 3 Pipeline Runners
+    # ------------------------------------------------------------------
+    @app.post("/api/tasks/organize", dependencies=[Depends(verify_token)])
+    def trigger_organize(req: OrganizeTaskRequest) -> Dict[str, Any]:
+        def _job() -> Dict[str, Any]:
+            cfg = get_cfg()
+            db = get_db(cfg)
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                organizer = CloudOrganizer(cfg.organize, cloud, db)
+                return organizer.run(dry_run=req.dry_run).to_dict()
+
+        label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
+        return _run_background(label, _job)
+
+    @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
+    def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
+        cfg = get_cfg()
+        with TgtoDriveClient(cfg.tgtodrive) as ttd:
+            return ttd.trigger_strm_sync(full=req.full)
+
+    @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
+    def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
+        def _job() -> Dict[str, Any]:
+            cfg = get_cfg()
+            db = get_db(cfg)
+            cloud_ctx: Optional[GuangyaCloudService] = None
+            try:
+                resolver = None
+                auth = GuangyaAuthenticator(cfg.guangya)
+                has_creds = auth.creds.is_configured
+                auth.close()
+                if has_creds and cfg.scraper.guangya_direct_url_fallback:
+                    cloud_ctx = GuangyaCloudService(cfg.guangya)
+                    resolver = cloud_ctx.get_download_url
+
+                with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
+                    return pipe.run(incremental=req.incremental).to_dict()
+            finally:
+                if cloud_ctx is not None:
+                    cloud_ctx.close()
+
+        label = "阶段三：本地 STRM 刮削"
+        return _run_background(label, _job)
+
+    @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
+    def trigger_full_pipeline() -> Dict[str, Any]:
+        def _job() -> Dict[str, Any]:
+            cfg = get_cfg()
+            db = get_db(cfg)
+            out: Dict[str, Any] = {}
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                if cfg.organize.enabled:
+                    out["organize"] = CloudOrganizer(cfg.organize, cloud, db).run().to_dict()
+                with TgtoDriveClient(cfg.tgtodrive) as ttd:
+                    out["ttd_sync"] = ttd.trigger_strm_sync(full=False)
+                if cfg.scraper.enabled:
+                    with LocalStrmPipeline(
+                        cfg, db, guangya_url_resolver=cloud.get_download_url
+                    ) as pipe:
+                        out["scrape"] = pipe.run().to_dict()
+            return out
+
+        return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)
+
+    # ------------------------------------------------------------------
+    # Pending Unknowns Workbench ("待人工完善" 列表、海报预览、whos.tv 识图辅助、手动补番号)
+    # ------------------------------------------------------------------
+    @app.get("/api/unknowns", dependencies=[Depends(verify_token)])
+    def list_unknowns(status: str = "pending") -> Dict[str, Any]:
+        cfg = get_cfg()
+        db = get_db(cfg)
+        q_status: Optional[str] = None if status == "all" else status
+        items = db.list_pending_unknowns(status=q_status)
+        return {
+            "items": items,
+            "reverse_image_tools": [
+                {"name": "whos.tv (AV 演员/作品识图)", "url": "https://whos.tv"},
+                {"name": "SauceNAO", "url": "https://saucenao.com"},
+                {"name": "Yandex Images", "url": "https://yandex.com/images/"},
+            ],
+        }
+
+    @app.get("/api/unknowns/poster", dependencies=[Depends(verify_token)])
+    def serve_unknown_poster(path: str) -> FileResponse:
+        cfg = get_cfg()
+        lib_root = Path(cfg.scraper.strm_library_dir).resolve()
+        target = Path(path).resolve()
+        try:
+            target.relative_to(lib_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="禁止访问媒体库目录以外的文件") from exc
+        if not target.exists() or target.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+            raise HTTPException(status_code=404, detail="海报图片不存在")
+        return FileResponse(target)
+
+    @app.post("/api/unknowns/promote", dependencies=[Depends(verify_token)])
+    def promote_unknown(req: PromoteUnknownRequest) -> Dict[str, Any]:
+        if not req.code.strip():
+            raise HTTPException(status_code=400, detail="请输入有效的番号")
+        cfg = get_cfg()
+        lib_root = Path(cfg.scraper.strm_library_dir).resolve()
+        src = Path(req.strm_path).resolve()
+        try:
+            src.relative_to(lib_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="STRM 文件不在受管媒体库目录内") from exc
+
+        db = get_db(cfg)
+        try:
+            with LocalStrmPipeline(cfg, db) as pipe:
+                res = pipe.promote_unknown_to_coded(src, req.code.strip())
+                return {"ok": True, "result": res.__dict__}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/logs", dependencies=[Depends(verify_token)])
+    def recent_logs(limit: int = 150) -> Dict[str, Any]:
+        return {"logs": RING_LOG_HANDLER.get_entries(limit=min(500, max(10, limit)))}
+
+    return app

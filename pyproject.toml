@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "avmedia-nfo"
+version = "0.1.0"
+description = "光鸭云盘整理 + TgtoDrive STRM 联动 + 本地 STRM 刮削与 Emby NFO/海报自动化流水线"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "guangyaclient>=0.0.2",
+    "httpx[socks]>=0.27.0",
+    "pyyaml>=6.0.1",
+    "pydantic>=2.7.0",
+    "fastapi>=0.111.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+    "beautifulsoup4>=4.12.3",
+    "lxml>=5.2.2",
+    "Pillow>=10.3.0",
+    "qrcode[pil]>=7.4.2",
+    "apscheduler>=3.10.4",
+    "typer>=0.12.3",
+    "rich>=13.7.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+]
+
+[project.scripts]
+avmedia = "avmedia.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["avmedia*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

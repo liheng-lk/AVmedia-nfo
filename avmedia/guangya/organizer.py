@@ -1,0 +1,345 @@
+"""Stage 1: Guangya Cloud video organizer (small file filter + AV code rename + folder archive).
+
+Core constraint enforced:
+- ONLY performs file filtering, renaming, and folder organization on Guangya Cloud.
+- NEVER creates or uploads NFO, poster, or fanart files to Guangya Cloud.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from avmedia.config import CloudOrganizeConfig
+from avmedia.database import StateDatabase
+from avmedia.guangya.client import GuangyaCloudService, GuangyaFileEntry
+from avmedia.utils.code_parser import (
+    format_coded_filename,
+    parse_media_filename,
+    resolve_actor_from_filename,
+    resolve_maker_from_code,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class OrganizeAction:
+    """Audit record for a single planned or executed cloud action."""
+
+    action: str  # "delete_small" | "organize_coded" | "organize_uncoded" | "skip" | "error"
+    file_id: str
+    original_name: str
+    size_mb: float
+    code: str = ""
+    new_name: str = ""
+    target_rel_dir: str = ""
+    detail: str = ""
+
+
+@dataclass
+class OrganizeReport:
+    """Summary of a Stage 1 Cloud Organize run."""
+
+    dry_run: bool
+    scanned_videos: int = 0
+    deleted_small: int = 0
+    organized_coded: int = 0
+    organized_uncoded: int = 0
+    skipped: int = 0
+    errors: int = 0
+    actions: List[OrganizeAction] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "dry_run": self.dry_run,
+            "scanned_videos": self.scanned_videos,
+            "deleted_small": self.deleted_small,
+            "organized_coded": self.organized_coded,
+            "organized_uncoded": self.organized_uncoded,
+            "skipped": self.skipped,
+            "errors": self.errors,
+            "actions": [a.__dict__ for a in self.actions[-200:]],
+        }
+
+
+def _sanitize_cloud_segment(seg: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", seg).strip()
+    return cleaned or "未命名"
+
+
+class CloudOrganizer:
+    """Stage 1 orchestrator for Guangya Cloud organization."""
+
+    def __init__(
+        self,
+        config: CloudOrganizeConfig,
+        cloud: GuangyaCloudService,
+        db: StateDatabase,
+    ) -> None:
+        self.config = config
+        self.cloud = cloud
+        self.db = db
+        self._video_exts = {
+            ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+            for ext in config.video_extensions
+        }
+
+    def is_video_file(self, name: str) -> bool:
+        suffix = Path(name).suffix.lower()
+        return suffix in self._video_exts
+
+    def should_delete_as_small_or_ad(self, entry: GuangyaFileEntry) -> Optional[str]:
+        """Return deletion reason if file should be filtered out, else None."""
+        if not self.config.enable_small_file_filter:
+            return None
+        size_mb = entry.size / (1024 * 1024)
+        if self.config.min_video_size_mb > 0 and size_mb < self.config.min_video_size_mb:
+            return f"小于设定阈值 ({size_mb:.1f} MB < {self.config.min_video_size_mb:.1f} MB)"
+
+        for kw in self.config.ad_filename_keywords:
+            if kw and kw.lower() in entry.name.lower():
+                if size_mb <= self.config.ad_keyword_max_size_mb:
+                    return f"命中广告关键词 '{kw}' 且体积 {size_mb:.1f} MB"
+        return None
+
+    def run(self, *, dry_run: Optional[bool] = None) -> OrganizeReport:
+        """Execute recursive scan, small file cleanup, AV code rename, and folder archiving."""
+        is_dry = self.config.dry_run if dry_run is None else dry_run
+        report = OrganizeReport(dry_run=is_dry)
+
+        if not self.config.enabled:
+            logger.info("阶段一（网盘整理）已在配置中禁用，跳过执行。")
+            return report
+
+        # Resolve target root dir ID (if organize_folders is enabled)
+        target_root_id = ""
+        skip_ids: set[str] = set()
+        if self.config.organize_folders and self.config.target_root_dir:
+            if is_dry:
+                try:
+                    target_root_id = self.cloud.resolve_dir_id(
+                        self.config.target_root_dir, create_if_missing=False
+                    )
+                except FileNotFoundError:
+                    target_root_id = "DRY_RUN_TARGET_ROOT"
+            else:
+                target_root_id = self.cloud.resolve_dir_id(
+                    self.config.target_root_dir, create_if_missing=True
+                )
+            if target_root_id and target_root_id != "DRY_RUN_TARGET_ROOT":
+                skip_ids.add(target_root_id)
+
+        today_str = datetime.now().strftime("%Y%m%d")
+
+        for src_spec in self.config.source_dirs:
+            try:
+                src_id = self.cloud.resolve_dir_id(src_spec, create_if_missing=False)
+            except FileNotFoundError as exc:
+                logger.warning("跳过不存在的扫描源目录 '%s': %s", src_spec, exc)
+                report.errors += 1
+                continue
+
+            # If user configured source_dir == target_root_dir, do not skip root itself,
+            # instead skip already-organized coded/uncoded top subdirs if present.
+            walk_skip = set(skip_ids)
+            if src_id == target_root_id:
+                walk_skip.discard(target_root_id)
+
+            logger.info("开始扫描光鸭目录 '%s' (dir_id=%s, dry_run=%s)...", src_spec, src_id, is_dry)
+            for rel_dir, entry in self.cloud.walk_files(src_id, skip_dir_ids=walk_skip):
+                if not self.is_video_file(entry.name):
+                    continue
+                report.scanned_videos += 1
+                self._process_single_video(
+                    entry=entry,
+                    rel_dir=rel_dir,
+                    target_root_id=target_root_id,
+                    today_str=today_str,
+                    is_dry=is_dry,
+                    report=report,
+                )
+
+        logger.info(
+            "网盘整理完成 (dry_run=%s): 扫描视频=%d, 过滤删除小文件=%d, 有番号归档=%d, 无番号归档=%d, 跳过=%d, 错误=%d",
+            is_dry,
+            report.scanned_videos,
+            report.deleted_small,
+            report.organized_coded,
+            report.organized_uncoded,
+            report.skipped,
+            report.errors,
+        )
+        return report
+
+    def _process_single_video(
+        self,
+        *,
+        entry: GuangyaFileEntry,
+        rel_dir: str,
+        target_root_id: str,
+        today_str: str,
+        is_dry: bool,
+        report: OrganizeReport,
+    ) -> None:
+        size_mb = round(entry.size / (1024 * 1024), 2)
+
+        # 1. Small file / ad video filter
+        del_reason = self.should_delete_as_small_or_ad(entry)
+        if del_reason:
+            logger.info("[小文件过滤] %s (%s) -> %s", entry.name, del_reason, "演练跳过" if is_dry else "移入回收站")
+            try:
+                if not is_dry:
+                    self.cloud.delete_files([entry.file_id])
+                report.deleted_small += 1
+                report.actions.append(
+                    OrganizeAction(
+                        action="delete_small",
+                        file_id=entry.file_id,
+                        original_name=entry.name,
+                        size_mb=size_mb,
+                        detail=del_reason,
+                    )
+                )
+            except Exception as exc:
+                logger.error("删除小文件失败 %s: %s", entry.name, exc)
+                report.errors += 1
+            return
+
+        # 2. Parse AV code (check filename first, fallback to immediate parent folder name)
+        parsed = parse_media_filename(
+            entry.name,
+            fc2_prefix_style=self.config.fc2_prefix_style,
+            custom_regexes=self.config.custom_code_regexes,
+        )
+        if not parsed.is_coded and rel_dir:
+            parent_folder_name = rel_dir.rsplit("/", 1)[-1]
+            parent_parsed = parse_media_filename(
+                f"{parent_folder_name}.{parsed.ext}",
+                fc2_prefix_style=self.config.fc2_prefix_style,
+                custom_regexes=self.config.custom_code_regexes,
+            )
+            if parent_parsed.is_coded:
+                parsed = parent_parsed
+
+        # 3. Determine new filename and target relative directory
+        if parsed.is_coded:
+            assert parsed.code is not None
+            new_name = (
+                format_coded_filename(
+                    parsed,
+                    template=self.config.coded_filename_template,
+                    keep_chinese_sub_suffix=self.config.keep_chinese_sub_suffix,
+                )
+                if self.config.enable_rename
+                else entry.name
+            )
+            maker = resolve_maker_from_code(parsed, self.config.maker_prefix_map)
+            actor = resolve_actor_from_filename(entry.name, self.config.actor_keyword_map)
+            target_rel_dir = self.config.coded_dir_template.format(
+                code=parsed.code,
+                prefix=parsed.prefix,
+                maker=_sanitize_cloud_segment(maker),
+                actor=_sanitize_cloud_segment(actor),
+            ).strip("/")
+            folder_name = target_rel_dir.rsplit("/", 1)[-1] if target_rel_dir else parsed.code
+            action_kind = "organize_coded"
+        else:
+            seq = self.db.next_unknown_seq(today_str)
+            clean_stem = _sanitize_cloud_segment(Path(entry.name).stem)
+            target_rel_dir = self.config.uncoded_dir_template.format(
+                date=today_str,
+                seq=seq,
+                stem=clean_stem,
+            ).strip("/")
+            folder_name = target_rel_dir.rsplit("/", 1)[-1] if target_rel_dir else f"未知-{today_str}-{seq:03d}"
+            new_name = (
+                self.config.uncoded_filename_template.format(
+                    ext=parsed.ext,
+                    stem=clean_stem,
+                    date=today_str,
+                    seq=seq,
+                )
+                if self.config.enable_rename
+                else entry.name
+            )
+            action_kind = "organize_uncoded"
+
+        # Check if already organized in-place (same name and already in target folder)
+        if not self.config.organize_folders and new_name == entry.name:
+            report.skipped += 1
+            return
+
+        logger.info(
+            "[网盘整理] %s -> %s/%s (code=%s, dry_run=%s)",
+            entry.name,
+            target_rel_dir if self.config.organize_folders else rel_dir,
+            new_name,
+            parsed.code or "无番号",
+            is_dry,
+        )
+
+        try:
+            if not is_dry:
+                # Rename first if needed
+                if new_name != entry.name:
+                    self.cloud.rename_file(entry.file_id, new_name)
+
+                # Create folder & move if organize_folders is enabled
+                if self.config.organize_folders and target_rel_dir:
+                    segments = [
+                        _sanitize_cloud_segment(s)
+                        for s in target_rel_dir.split("/")
+                        if s.strip()
+                    ]
+                    dest_dir_id = self.cloud.ensure_dir_path(
+                        segments, root_parent_id=target_root_id, create_if_missing=True
+                    )
+                    if dest_dir_id and dest_dir_id != entry.parent_id:
+                        self.cloud.move_files([entry.file_id], dest_dir_id)
+
+                # Persist mapping in local SQLite manifest so Stage 3 knows original filename & attributes
+                self.db.save_manifest_entry(
+                    file_id=entry.file_id,
+                    original_name=entry.name,
+                    new_name=new_name,
+                    folder_name=folder_name,
+                    target_rel_dir=target_rel_dir,
+                    code=parsed.code or "",
+                    has_chinese_sub=parsed.has_chinese_sub,
+                    size_bytes=entry.size,
+                )
+
+            if parsed.is_coded:
+                report.organized_coded += 1
+            else:
+                report.organized_uncoded += 1
+
+            report.actions.append(
+                OrganizeAction(
+                    action=action_kind,
+                    file_id=entry.file_id,
+                    original_name=entry.name,
+                    size_mb=size_mb,
+                    code=parsed.code or "",
+                    new_name=new_name,
+                    target_rel_dir=target_rel_dir if self.config.organize_folders else rel_dir,
+                )
+            )
+        except Exception as exc:
+            logger.error("整理文件失败 %s (id=%s): %s", entry.name, entry.file_id, exc)
+            report.errors += 1
+            report.actions.append(
+                OrganizeAction(
+                    action="error",
+                    file_id=entry.file_id,
+                    original_name=entry.name,
+                    size_mb=size_mb,
+                    code=parsed.code or "",
+                    detail=str(exc),
+                )
+            )

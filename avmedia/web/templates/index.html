@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AVmedia-nfo 自动化控制台</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-hover: #273549;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --success: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: #0b1120;
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+    .badge {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.2);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.4);
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.4); }
+    .badge.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
+    .container { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .tab-btn.active { background: var(--panel); color: var(--text); border-color: var(--border); }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 18px;
+    }
+    .stat-card { padding: 16px; margin-bottom: 0; }
+    .stat-label { font-size: 13px; color: var(--muted); }
+    .stat-val { font-size: 26px; font-weight: 700; margin-top: 4px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    p.hint { margin: 4px 0 14px; font-size: 13px; color: var(--muted); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button.btn {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 8px 15px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    button.btn:hover { background: var(--primary-hover); }
+    button.btn.secondary { background: #334155; }
+    button.btn.secondary:hover { background: #475569; }
+    button.btn.success { background: var(--success); }
+    button.btn.warn { background: var(--warn); color: #111827; }
+    input, select, textarea {
+      width: 100%;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+    }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .log-box {
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      height: 360px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    .unknown-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 16px; }
+    .unknown-item { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+    .unknown-thumb { width: 100%; height: 170px; object-fit: cover; background: #020617; }
+    .unknown-body { padding: 12px; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+    .qr-box { text-align: center; margin-top: 14px; }
+    .qr-box img { width: 200px; height: 200px; border-radius: 8px; border: 4px solid #fff; }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; padding: 10px 16px;
+      background: #1e293b; border: 1px solid var(--primary); border-radius: 8px;
+      font-size: 13px; display: none; z-index: 999;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>
+      AVmedia-nfo 控制台
+      <span class="badge">光鸭云盘 → TTD STRM → 本地刮削 → Emby</span>
+    </h1>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <span id="gyStatusBadge" class="badge warn">光鸭未检测</span>
+      <span id="ttdStatusBadge" class="badge warn">TgtoDrive 未检测</span>
+      <input id="apiTokenInput" type="password" placeholder="Web 访问密码 (若已设)" style="width:170px;" onchange="saveWebToken()" />
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('dashboard', this)">总览与任务执行</button>
+      <button class="tab-btn" onclick="switchTab('auth', this)">光鸭官方登录</button>
+      <button class="tab-btn" onclick="switchTab('unknowns', this)">待人工完善 (无番号)</button>
+      <button class="tab-btn" onclick="switchTab('config', this)">参数配置</button>
+      <button class="tab-btn" onclick="switchTab('logs', this)">实时日志</button>
+    </div>
+
+    <!-- 1. Dashboard -->
+    <div id="tab-dashboard" class="tab-pane active">
+      <div class="grid">
+        <div class="card stat-card"><div class="stat-label">网盘已整理归档</div><div class="stat-val" id="stCloud">0</div></div>
+        <div class="card stat-card"><div class="stat-label">本地有番号已刮削</div><div class="stat-val" id="stCoded">0</div></div>
+        <div class="card stat-card"><div class="stat-label">本地无番号已截图</div><div class="stat-val" id="stUncoded">0</div></div>
+        <div class="card stat-card"><div class="stat-label">待人工完善队列</div><div class="stat-val" id="stPending">0</div></div>
+      </div>
+
+      <div class="card">
+        <h2>一键工作流控制</h2>
+        <p class="hint">严格遵循约束：阶段一只整理光鸭网盘目录与文件名；阶段二由 TgtoDrive 生成 STRM；阶段三仅在本地 STRM 目录刮削 NFO 与海报。</p>
+        <div class="btn-row">
+          <button class="btn warn" onclick="runTask('/api/tasks/organize', {dry_run: true})">阶段一：网盘整理 (Dry-Run 预览)</button>
+          <button class="btn" onclick="runTask('/api/tasks/organize', {dry_run: false})">阶段一：网盘整理 (正式执行)</button>
+          <button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync', {full: false})">阶段二：触发 TTD 增量 STRM</button>
+          <button class="btn" onclick="runTask('/api/tasks/scrape', {incremental: true})">阶段三：本地 STRM 增量刮削</button>
+          <button class="btn secondary" onclick="runTask('/api/tasks/scrape', {incremental: false})">阶段三：本地 STRM 全量重刮</button>
+          <button class="btn success" onclick="runTask('/api/tasks/pipeline', {})">执行完整自动化流水线</button>
+        </div>
+        <div id="taskBanner" style="margin-top:14px; font-size:13px; color:#93c5fd;"></div>
+      </div>
+    </div>
+
+    <!-- 2. Guangya Official Auth -->
+    <div id="tab-auth" class="tab-pane">
+      <div class="form-grid">
+        <div class="card">
+          <h2>方式一：光鸭官方扫码登录 (推荐)</h2>
+          <p class="hint">调用光鸭官方 OAuth 设备授权接口，手机光鸭云盘 App 扫码确认后自动保存并续期 refresh_token。</p>
+          <button class="btn" onclick="startQrLogin()">生成登录二维码</button>
+          <div id="qrContainer" class="qr-box" style="display:none;">
+            <img id="qrImg" src="" alt="QR Code" />
+            <div style="margin-top:8px; font-size:12px;"><a id="qrLink" href="#" target="_blank" style="color:#60a5fa;">或在已登录浏览器点击此链接授权</a></div>
+            <div id="qrPollStatus" style="margin-top:6px; font-size:13px; color:#fcd34d;">等待扫码确认中...</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>方式二：光鸭官方短信验证码登录</h2>
+          <p class="hint">支持 +86 手机号直接获取官方短信验证码登录。</p>
+          <div style="margin-bottom:10px;">
+            <label>手机号码</label>
+            <input id="smsPhone" type="text" placeholder="+86 13800138000" />
+          </div>
+          <div class="btn-row" style="margin-bottom:12px;">
+            <button class="btn secondary" onclick="sendSmsCode()">发送验证码</button>
+          </div>
+          <div style="margin-bottom:10px;">
+            <label>短信验证码</label>
+            <input id="smsCode" type="text" placeholder="输入 6 位验证码" />
+          </div>
+          <button class="btn" onclick="verifySmsCode()">提交短信登录</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>方式三：手动导入 Token (可选兜底)</h2>
+        <div class="form-grid">
+          <div><label>access_token</label><input id="manualAccess" type="text" placeholder="可选" /></div>
+          <div><label>refresh_token</label><input id="manualRefresh" type="text" placeholder="填入 refresh_token 支持永久自动续期" /></div>
+        </div>
+        <button class="btn secondary" onclick="saveManualToken()">保存 Token</button>
+      </div>
+    </div>
+
+    <!-- 3. Pending Unknowns -->
+    <div id="tab-unknowns" class="tab-pane">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <h2>无番号「待人工完善」工作台</h2>
+            <p class="hint">可下载或右键关键帧海报在 <a href="https://whos.tv" target="_blank" style="color:#60a5fa;">whos.tv</a> / <a href="https://saucenao.com" target="_blank" style="color:#60a5fa;">SauceNAO</a> 反向识图，识别后填入番号即可自动移入「有番号」目录并刮削完整 Emby NFO。</p>
+          </div>
+          <button class="btn secondary" onclick="loadUnknowns()">刷新列表</button>
+        </div>
+        <div id="unknownList" class="unknown-grid"></div>
+      </div>
+    </div>
+
+    <!-- 4. Config -->
+    <div id="tab-config" class="tab-pane">
+      <div class="card">
+        <h2>核心配置快速编辑</h2>
+        <div class="form-grid">
+          <div><label>网盘待整理目录 (逗号分隔路径或 dirId)</label><input id="cfgSrcDirs" type="text" /></div>
+          <div><label>网盘整理输出根目录</label><input id="cfgTargetDir" type="text" /></div>
+          <div><label>小文件过滤阈值 (MB)</label><input id="cfgMinMb" type="number" step="10" /></div>
+          <div><label>有番号网盘目录模板</label><input id="cfgCodedDirTpl" type="text" /></div>
+          <div><label>本地 STRM 媒体库根目录</label><input id="cfgStrmDir" type="text" /></div>
+          <div><label>刮削代理 (HTTP/SOCKS5，可留空)</label><input id="cfgProxy" type="text" /></div>
+          <div><label>TgtoDrive 地址</label><input id="cfgTtdUrl" type="text" /></div>
+          <div><label>TgtoDrive OpenAPI 令牌 (可选)</label><input id="cfgTtdToken" type="text" /></div>
+          <div><label>Emby 地址</label><input id="cfgEmbyUrl" type="text" /></div>
+          <div><label>Emby API Key (可选自动刷库)</label><input id="cfgEmbyKey" type="text" /></div>
+        </div>
+        <div style="margin-bottom:14px;">
+          <label>完整配置 JSON 预览与高级编辑</label>
+          <textarea id="cfgRawJson" rows="14" style="font-family:monospace; font-size:12px;"></textarea>
+        </div>
+        <div class="btn-row">
+          <button class="btn" onclick="saveConfigFromForm()">保存并应用配置</button>
+          <button class="btn secondary" onclick="loadConfig()">重新读取</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. Live Logs -->
+    <div id="tab-logs" class="tab-pane">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <h2>运行日志</h2>
+          <button class="btn secondary" onclick="loadLogs()">刷新日志</button>
+        </div>
+        <div id="logContainer" class="log-box">正在加载日志...</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentCfg = null;
+    let smsSession = null;
+    let qrTimer = null;
+
+    function getHeaders() {
+      const tk = localStorage.getItem('avmedia_web_token') || '';
+      const h = { 'Content-Type': 'application/json' };
+      if (tk) h['X-Access-Token'] = tk;
+      return h;
+    }
+
+    function saveWebToken() {
+      const val = document.getElementById('apiTokenInput').value.trim();
+      localStorage.setItem('avmedia_web_token', val);
+      refreshStatus();
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 3500);
+    }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      btn.classList.add('active');
+      if (name === 'unknowns') loadUnknowns();
+      if (name === 'config') loadConfig();
+      if (name === 'logs') loadLogs();
+    }
+
+    async function apiFetch(url, opts = {}) {
+      opts.headers = Object.assign(getHeaders(), opts.headers || {});
+      const resp = await fetch(url, opts);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+      return data;
+    }
+
+    async function refreshStatus() {
+      try {
+        const s = await apiFetch('/api/status');
+        document.getElementById('stCloud').textContent = s.stats.cloud_organized;
+        document.getElementById('stCoded').textContent = s.stats.strm_coded_ok;
+        document.getElementById('stUncoded').textContent = s.stats.strm_uncoded_ok;
+        document.getElementById('stPending').textContent = s.stats.pending_manual;
+
+        const gy = document.getElementById('gyStatusBadge');
+        if (s.guangya.configured) {
+          gy.className = 'badge ok';
+          gy.textContent = '光鸭已登录' + (s.guangya.nickname ? (' (' + s.guangya.nickname + ')') : '');
+        } else {
+          gy.className = 'badge warn';
+          gy.textContent = '光鸭未登录';
+        }
+
+        const ttd = document.getElementById('ttdStatusBadge');
+        if (s.tgtodrive.reachable) {
+          ttd.className = 'badge ok';
+          ttd.textContent = 'TTD 在线';
+        } else {
+          ttd.className = 'badge warn';
+          ttd.textContent = 'TTD 离线/未配';
+        }
+
+        const tb = document.getElementById('taskBanner');
+        if (s.task.running) {
+          tb.textContent = '⏳ 正在执行任务：' + s.task.current_task;
+        } else if (s.task.last_result) {
+          const lr = s.task.last_result;
+          tb.textContent = lr.ok
+            ? ('✅ 最近任务完成：' + lr.task)
+            : ('❌ 最近任务异常：' + lr.task + ' - ' + lr.error);
+        } else {
+          tb.textContent = '当前空闲';
+        }
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+
+    async function runTask(url, body) {
+      try {
+        const res = await apiFetch(url, { method: 'POST', body: JSON.stringify(body) });
+        showToast(res.task ? ('已启动: ' + res.task) : (res.message || '请求已发送'));
+        refreshStatus();
+      } catch (e) {
+        showToast('启动失败: ' + e.message);
+      }
+    }
+
+    async function startQrLogin() {
+      if (qrTimer) clearInterval(qrTimer);
+      try {
+        const res = await apiFetch('/api/auth/qrcode/start', { method: 'POST', body: '{}' });
+        document.getElementById('qrImg').src = res.qr_image_data_url;
+        document.getElementById('qrLink').href = res.verification_uri_complete;
+        document.getElementById('qrContainer').style.display = 'block';
+        document.getElementById('qrPollStatus').textContent = '等待手机光鸭云盘扫码确认...';
+
+        qrTimer = setInterval(async () => {
+          try {
+            const p = await apiFetch('/api/auth/qrcode/poll', {
+              method: 'POST',
+              body: JSON.stringify({ device_code: res.device_code })
+            });
+            if (p.status === 'authorized') {
+              clearInterval(qrTimer);
+              document.getElementById('qrPollStatus').textContent = '✅ 登录成功！用户: ' + (p.nickname || p.user_id || '已授权');
+              showToast('光鸭扫码登录成功！');
+              refreshStatus();
+            } else if (p.status !== 'pending') {
+              clearInterval(qrTimer);
+              document.getElementById('qrPollStatus').textContent = '❌ 二维码已过期或被拒绝，请重新生成';
+            }
+          } catch (err) {
+            clearInterval(qrTimer);
+          }
+        }, (res.interval || 3) * 1000);
+      } catch (e) {
+        showToast('获取二维码失败: ' + e.message);
+      }
+    }
+
+    async function sendSmsCode() {
+      const phone = document.getElementById('smsPhone').value.trim();
+      if (!phone) return showToast('请先输入手机号');
+      try {
+        smsSession = await apiFetch('/api/auth/sms/send', {
+          method: 'POST',
+          body: JSON.stringify({ phone_number: phone })
+        });
+        showToast('短信验证码已发送至 ' + smsSession.phone_number);
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function verifySmsCode() {
+      const code = document.getElementById('smsCode').value.trim();
+      if (!smsSession || !code) return showToast('请先发送验证码并填写收到的验证码');
+      try {
+        await apiFetch('/api/auth/sms/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            phone_number: smsSession.phone_number,
+            verification_id: smsSession.verification_id,
+            verification_code: code,
+            captcha_token: smsSession.captcha_token
+          })
+        });
+        showToast('光鸭短信登录成功！');
+        refreshStatus();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function saveManualToken() {
+      try {
+        await apiFetch('/api/auth/token', {
+          method: 'POST',
+          body: JSON.stringify({
+            access_token: document.getElementById('manualAccess').value,
+            refresh_token: document.getElementById('manualRefresh').value
+          })
+        });
+        showToast('Token 已保存');
+        refreshStatus();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function loadConfig() {
+      try {
+        currentCfg = await apiFetch('/api/config');
+        document.getElementById('cfgSrcDirs').value = (currentCfg.organize.source_dirs || []).join(', ');
+        document.getElementById('cfgTargetDir').value = currentCfg.organize.target_root_dir || '';
+        document.getElementById('cfgMinMb').value = currentCfg.organize.min_video_size_mb;
+        document.getElementById('cfgCodedDirTpl').value = currentCfg.organize.coded_dir_template || '';
+        document.getElementById('cfgStrmDir').value = currentCfg.scraper.strm_library_dir || '';
+        document.getElementById('cfgProxy').value = currentCfg.scraper.proxy || '';
+        document.getElementById('cfgTtdUrl').value = currentCfg.tgtodrive.base_url || '';
+        document.getElementById('cfgTtdToken').value = currentCfg.tgtodrive.openapi_token || '';
+        document.getElementById('cfgEmbyUrl').value = currentCfg.emby.server_url || '';
+        document.getElementById('cfgEmbyKey').value = currentCfg.emby.api_key || '';
+        document.getElementById('cfgRawJson').value = JSON.stringify(currentCfg, null, 2);
+      } catch (e) {
+        showToast('加载配置失败: ' + e.message);
+      }
+    }
+
+    async function saveConfigFromForm() {
+      try {
+        const cfg = JSON.parse(document.getElementById('cfgRawJson').value);
+        cfg.organize.source_dirs = document.getElementById('cfgSrcDirs').value.split(',').map(s => s.trim()).filter(Boolean);
+        cfg.organize.target_root_dir = document.getElementById('cfgTargetDir').value.trim();
+        cfg.organize.min_video_size_mb = parseFloat(document.getElementById('cfgMinMb').value || '0');
+        cfg.organize.coded_dir_template = document.getElementById('cfgCodedDirTpl').value.trim();
+        cfg.scraper.strm_library_dir = document.getElementById('cfgStrmDir').value.trim();
+        cfg.tgtodrive.strm_output_dir = cfg.scraper.strm_library_dir;
+        cfg.scraper.proxy = document.getElementById('cfgProxy').value.trim();
+        cfg.tgtodrive.base_url = document.getElementById('cfgTtdUrl').value.trim();
+        cfg.tgtodrive.openapi_token = document.getElementById('cfgTtdToken').value.trim();
+        cfg.emby.server_url = document.getElementById('cfgEmbyUrl').value.trim();
+        cfg.emby.api_key = document.getElementById('cfgEmbyKey').value.trim();
+        cfg.emby.enabled = Boolean(cfg.emby.api_key);
+
+        const res = await apiFetch('/api/config', { method: 'PUT', body: JSON.stringify(cfg) });
+        currentCfg = res.config;
+        document.getElementById('cfgRawJson').value = JSON.stringify(currentCfg, null, 2);
+        showToast('配置已保存生效');
+      } catch (e) {
+        showToast('保存失败: ' + e.message);
+      }
+    }
+
+    async function loadUnknowns() {
+      const box = document.getElementById('unknownList');
+      box.innerHTML = '加载中...';
+      try {
+        const data = await apiFetch('/api/unknowns?status=pending');
+        if (!data.items.length) {
+          box.innerHTML = '<div style="color:#94a3b8; font-size:13px;">暂无待人工完善的无番号条目 🎉</div>';
+          return;
+        }
+        const tk = encodeURIComponent(localStorage.getItem('avmedia_web_token') || '');
+        box.innerHTML = '';
+        data.items.forEach((it, idx) => {
+          const posterUrl = it.poster_path
+            ? `/api/unknowns/poster?path=${encodeURIComponent(it.poster_path)}${tk ? '&token=' + tk : ''}`
+            : '';
+          const div = document.createElement('div');
+          div.className = 'unknown-item';
+          div.innerHTML = `
+            ${posterUrl ? `<img class="unknown-thumb" src="${posterUrl}" alt="poster" />` : `<div class="unknown-thumb" style="display:flex;align-items:center;justify-content:center;color:#64748b;">无截图</div>`}
+            <div class="unknown-body">
+              <div style="font-weight:600; font-size:14px;">${it.original_title}</div>
+              <div style="font-size:12px; color:#94a3b8;">目录: ${it.folder_name}</div>
+              <div style="display:flex; gap:6px;">
+                <input id="promCode_${idx}" type="text" placeholder="输入番号如 SSIS-123" />
+                <button class="btn" style="white-space:nowrap;" onclick="promoteItem('${it.strm_path.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}', 'promCode_${idx}')">转正刮削</button>
+              </div>
+            </div>
+          `;
+          box.appendChild(div);
+        });
+      } catch (e) {
+        box.innerHTML = '加载失败: ' + e.message;
+      }
+    }
+
+    async function promoteItem(strmPath, inputId) {
+      const code = document.getElementById(inputId).value.trim();
+      if (!code) return showToast('请输入番号');
+      try {
+        await apiFetch('/api/unknowns/promote', {
+          method: 'POST',
+          body: JSON.stringify({ strm_path: strmPath, code })
+        });
+        showToast('已归档至有番号并完成刮削: ' + code);
+        loadUnknowns();
+        refreshStatus();
+      } catch (e) {
+        showToast('操作失败: ' + e.message);
+      }
+    }
+
+    async function loadLogs() {
+      try {
+        const res = await apiFetch('/api/logs?limit=200');
+        const el = document.getElementById('logContainer');
+        el.textContent = (res.logs || []).map(l => `${l.timestamp} [${l.level}] ${l.logger}: ${l.message}`).join('\n') || '暂无日志';
+        el.scrollTop = el.scrollHeight;
+      } catch (e) {
+        document.getElementById('logContainer').textContent = '日志加载失败: ' + e.message;
+      }
+    }
+
+    document.getElementById('apiTokenInput').value = localStorage.getItem('avmedia_web_token') || '';
+    refreshStatus();
+    setInterval(refreshStatus, 6000);
+  </script>
+</body>
+</html>
