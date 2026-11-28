@@ -346,20 +346,50 @@ class GuangyaCloudService:
         """Rename a file on Guangya Cloud."""
         return self._call_with_retry(self.sdk.fs_rename, file_id=str(file_id), new_name=new_name)
 
+    def _wait_task_if_needed(self, resp: Any, timeout_sec: float = 15.0) -> None:
+        """If Guangya returns an async `data.taskId`, poll `get_task_status` until status >= 2."""
+        if not isinstance(resp, dict) or not hasattr(self.sdk, "get_task_status"):
+            return
+        data = resp.get("data")
+        task_id = str(data.get("taskId") or "").strip() if isinstance(data, dict) else ""
+        if not task_id:
+            return
+
+        deadline = time() + timeout_sec
+        while time() < deadline:
+            sleep(0.4)
+            try:
+                st_resp = self._call_with_retry(self.sdk.get_task_status, task_id)
+                st_data = st_resp.get("data") if isinstance(st_resp, dict) else None
+                status = st_data.get("status") if isinstance(st_data, dict) else None
+                if status in (2, "2", "completed", "success"):
+                    return
+                if status in (3, 4, "3", "4", "failed", "error"):
+                    raise RuntimeError(f"光鸭后台文件操作任务失败 (taskId={task_id}): {st_resp}")
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                logger.debug("轮询光鸭任务状态跳过 (taskId=%s): %s", task_id, exc)
+                return
+
     def move_files(self, file_ids: List[str], target_parent_id: str) -> Dict[str, Any]:
-        """Move one or more files into `target_parent_id`."""
-        return self._call_with_retry(
+        """Move one or more files into `target_parent_id` and wait for async completion."""
+        resp = self._call_with_retry(
             self.sdk.fs_move,
             file_ids=[str(fid) for fid in file_ids],
             parent_id=target_parent_id if target_parent_id else None,
         )
+        self._wait_task_if_needed(resp)
+        return resp
 
     def delete_files(self, file_ids: List[str]) -> Dict[str, Any]:
         """Move one or more files into Guangya Cloud recycle bin."""
-        return self._call_with_retry(
+        resp = self._call_with_retry(
             self.sdk.fs_delete,
             file_ids=[str(fid) for fid in file_ids],
         )
+        self._wait_task_if_needed(resp)
+        return resp
 
     def get_download_url(self, file_id: str) -> str:
         """Obtain temporary signed direct download URL for a Guangya Cloud `file_id`."""
