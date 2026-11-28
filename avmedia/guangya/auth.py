@@ -80,7 +80,9 @@ class GuangyaAuthenticator:
     @staticmethod
     def _ttd_token_file() -> Optional[Path]:
         ttd_db = os.environ.get("AVMEDIA_TTD_DB_DIR", "").strip()
-        cand = Path(ttd_db) / "guangya_token.json" if ttd_db else Path("tgtodrive/db/guangya_token.json")
+        if not ttd_db:
+            return None
+        cand = Path(ttd_db) / "guangya_token.json"
         if cand.parent.exists():
             return cand
         return None
