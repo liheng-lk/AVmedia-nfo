@@ -90,6 +90,7 @@ class CloudOrganizeConfig(BaseModel):
     )
 
     # 目录归档结构
+    cleanup_empty_source_dirs: bool = Field(default=True, description='清理本次整理后为空的源子目录，保护源根目录')
     organize_folders: bool = Field(
         default=True, description="是否按规则自动创建网盘分类文件夹并移动文件"
     )
@@ -280,12 +281,17 @@ class EmbyConfig(BaseModel):
     server_url: str = Field(default="http://127.0.0.1:8096", description="Emby 服务地址")
     api_key: str = Field(default="", description="Emby API Key（在 Emby 后台 → 高级 → API 密钥 创建）")
     library_id: str = Field(default="", description="可选：仅刷新指定媒体库 ID（留空则触发全局扫描）")
+    media_path: str = Field(default="/media/adult", description="Emby 容器对应媒体根路径")
 
 
 class ScheduleConfig(BaseModel):
     """定时自动化任务与服务端口配置."""
 
-    enable_scheduler: bool = Field(default=False, description="是否开启后台定时流水线")
+    enable_scheduler: bool = Field(default=False, description="自动任务总开关")
+    auto_strm_sync: bool = False
+    sync_interval_min: int = Field(default=30, ge=5, le=1440)
+    auto_scrape: bool = False
+    scrape_interval_min: int = Field(default=10, ge=1, le=1440)
     organize_cron: str = Field(default="0 */6 * * *", description="网盘整理 Cron 表达式（默认每 6 小时）")
     scrape_cron: str = Field(default="20 */2 * * *", description="本地 STRM 增量刮削 Cron 表达式（默认每 2 小时）")
     web_host: str = Field(default="0.0.0.0", description="Web 管理控制台监听地址")

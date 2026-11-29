@@ -7,7 +7,7 @@ import secrets
 import time
 import httpx
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -64,6 +64,7 @@ class TtdSyncRequest(BaseModel):
 
 class ScrapeTaskRequest(BaseModel):
     incremental: Optional[bool] = None
+    scope: str = 'all'
 
 
 class OutputTaskRequest(BaseModel):
@@ -79,6 +80,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     """Create FastAPI web console bound to `config_path`."""
     cfg_file = resolve_config_path(config_path)
     task_lock = Lock()
+    stop_scheduler = Event()
+    next_due = {}
+    scheduler_status = {}
     progress = TaskProgress()
     qr_sessions: Dict[str, tuple[str, float]] = {}
     qr_lock = Lock()
@@ -339,6 +343,53 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         logger.info("已通过 Web 控制台保存配置文件: %s", cfg_file)
         return {"saved": True, "config": validated.model_dump(mode="json")}
 
+    def _emby_info(cfg):
+        info = {"reachable": False, "authorized": False, "movies": None, "mapping": None, "libraries": []}
+        base = cfg.emby.server_url.rstrip("/")
+        try:
+            if not cfg.emby.api_key:
+                return info
+            response = httpx.get(base + "/emby/Library/VirtualFolders", headers={"X-Emby-Token": cfg.emby.api_key}, timeout=5.0, follow_redirects=False)
+            info["reachable"] = response.status_code < 500
+            if response.status_code != 200:
+                return info
+            libraries = response.json()
+            if not isinstance(libraries, list):
+                return info
+            info["authorized"] = True
+            selected = [item for item in libraries if isinstance(item, dict) and (not cfg.emby.library_id or str(item.get("ItemId")) == cfg.emby.library_id)]
+            info["libraries"] = [{"id": str(item.get("ItemId") or ""), "name": str(item.get("Name") or ""), "locations": item.get("Locations") or []} for item in selected]
+            locations = [str(loc).rstrip("/") for item in info["libraries"] for loc in item["locations"]]
+            expected = cfg.emby.media_path.rstrip("/")
+            info["mapping"] = any(expected == loc or expected.startswith(loc + "/") for loc in locations) if locations else None
+            params = {"Recursive": "true", "IncludeItemTypes": "Movie", "Limit": 0}
+            if cfg.emby.library_id:
+                params["ParentId"] = cfg.emby.library_id
+            count = httpx.get(base + "/emby/Items", headers={"X-Emby-Token": cfg.emby.api_key}, params=params, timeout=5.0, follow_redirects=False)
+            if count.status_code == 200:
+                info["movies"] = count.json().get("TotalRecordCount")
+        except Exception:
+            logger.debug("Emby 状态查询异常")
+        return info
+
+    @app.get("/api/dashboard", dependencies=[Depends(verify_token)])
+    def dashboard_status():
+        cfg = get_cfg()
+        cloud_info = {"ok": False, "nickname": "", "root_entries": None}
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            cloud_info["nickname"] = auth.creds.nickname or auth.creds.user_id
+            if auth.creds.is_configured:
+                with GuangyaCloudService(cfg.guangya) as cloud:
+                    cloud_info["root_entries"] = len(cloud.list_dir("", strict=True))
+                    cloud_info["ok"] = True
+        except Exception:
+            pass
+        finally:
+            auth.close()
+        return {"emby": _emby_info(cfg), "cloud": cloud_info, "local": _strm_inventory(cfg),
+                "scheduler": dict(scheduler_status), "time": time.strftime("%H:%M:%S")}
+
     @app.get("/api/auth/profile", dependencies=[Depends(verify_token)])
     def auth_profile() -> Dict[str, Any]:
         auth = GuangyaAuthenticator(get_cfg().guangya)
@@ -534,7 +585,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     resolver = cloud_ctx.get_download_url
 
                 with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
-                    result = pipe.run(incremental=req.incremental, progress=progress.emit).to_dict()
+                    result = pipe.run(incremental=req.incremental, progress=progress.emit, scope=req.scope).to_dict()
                     result["emby_refresh_failed"] = bool(cfg.emby.enabled and (result["coded_scraped"] + result["uncoded_processed"]) and not result["emby_refreshed"])
                     return result
             finally:
@@ -550,7 +601,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cloud_ctx = None
             try:
                 resolver = None
-                if mode == "poster" and cfg.scraper.guangya_direct_url_fallback:
+                if mode in {"poster", "uncoded"} and cfg.scraper.guangya_direct_url_fallback:
                     auth = GuangyaAuthenticator(cfg.guangya)
                     has_creds = auth.creds.is_configured
                     auth.close()
@@ -569,11 +620,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
-        return _run_background("STRM 海报截图" if mode == "poster" else "STRM NFO 生成", _job)
+        return _run_background({"poster":"STRM 海报截图","nfo":"STRM NFO 生成","uncoded":"无番号网盘直链提取"}[mode], _job)
 
     @app.post("/api/tasks/posters", dependencies=[Depends(verify_token)])
     def trigger_posters(req: OutputTaskRequest) -> Dict[str, Any]:
         return _trigger_output("poster", req)
+
+    @app.post("/api/tasks/uncoded", dependencies=[Depends(verify_token)])
+    def trigger_uncoded(req: OutputTaskRequest):
+        return _trigger_output("uncoded", req)
 
     @app.post("/api/tasks/nfo", dependencies=[Depends(verify_token)])
     def trigger_nfo(req: OutputTaskRequest) -> Dict[str, Any]:
@@ -606,7 +661,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     with LocalStrmPipeline(
                         cfg, db, guangya_url_resolver=cloud.get_download_url
                     ) as pipe:
-                        out["scrape"] = pipe.run(progress=progress.emit).to_dict()
+                        out["scrape"] = pipe.run(incremental=True, scope="coded", progress=progress.emit).to_dict()
                         sr = out["scrape"]
                         sr["emby_refresh_failed"] = bool(cfg.emby.enabled and (sr["coded_scraped"] + sr["uncoded_processed"]) and not sr["emby_refreshed"])
             return out
@@ -673,5 +728,46 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.get("/api/tasks/progress", dependencies=[Depends(verify_token)])
     def task_progress() -> Dict[str, Any]:
         return {"task": dict(task_state), "progress": progress.snapshot()}
+
+    def scheduler_tick(now=None):
+        now = time.monotonic() if now is None else now
+        cfg = get_cfg().schedule
+        options = [("sync", cfg.auto_strm_sync, cfg.sync_interval_min,
+                    lambda: trigger_ttd_sync(TtdSyncRequest(mode="organized"))),
+                   ("scrape", cfg.auto_scrape, cfg.scrape_interval_min,
+                    lambda: trigger_scrape(ScrapeTaskRequest(incremental=True, scope="coded")))]
+        for name, enabled, interval, run in options:
+            if not cfg.enable_scheduler or not enabled:
+                next_due.pop(name, None)
+                scheduler_status[name] = {"enabled": False}
+                continue
+            if name not in next_due or scheduler_status.get(name, {}).get("interval") != interval:
+                next_due[name] = now + interval * 60
+            scheduler_status[name] = {"enabled": True, "interval": interval, "next_in_seconds": max(0, int(next_due[name] - now))}
+            if now >= next_due[name] and not task_lock.locked():
+                try:
+                    run()
+                    next_due[name] = now + interval * 60
+                except HTTPException as exc:
+                    if exc.status_code != 409:
+                        logger.warning("自动任务启动失败：%s", name)
+        return dict(scheduler_status)
+
+    app.state.scheduler_tick = scheduler_tick
+
+    @app.on_event("startup")
+    def start_scheduler():
+        stop_scheduler.clear()
+        def loop():
+            while not stop_scheduler.wait(5):
+                try:
+                    scheduler_tick()
+                except Exception:
+                    logger.exception("自动任务调度失败")
+        Thread(target=loop, daemon=True, name="avmedia-scheduler").start()
+
+    @app.on_event("shutdown")
+    def shutdown_scheduler():
+        stop_scheduler.set()
 
     return app

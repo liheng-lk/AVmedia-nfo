@@ -9,8 +9,6 @@ from typing import Optional
 
 import typer
 import uvicorn
-from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
 from rich.console import Console
 
 from avmedia.config import AppConfig, load_config
@@ -181,68 +179,8 @@ def cmd_serve(
 ) -> None:
     """启动 Web 管理控制台与可选的后台 Cron 定时调度器（Docker 默认入口）。"""
     cfg = _boot(config)
-    scheduler: Optional[BackgroundScheduler] = None
-
-    if cfg.schedule.enable_scheduler:
-        scheduler = BackgroundScheduler()
-
-        def _scheduled_organize() -> None:
-            c = load_config(config)
-            db = StateDatabase(c.schedule.state_db_path)
-            with GuangyaCloudService(c.guangya) as cloud:
-                CloudOrganizer(c.organize, cloud, db).run()
-            with TgtoDriveClient(c.tgtodrive) as ttd:
-                ttd.trigger_strm_sync(full=False)
-
-        def _scheduled_scrape() -> None:
-            c = load_config(config)
-            db = StateDatabase(c.schedule.state_db_path)
-            cloud_ctx: Optional[GuangyaCloudService] = None
-            try:
-                auth = GuangyaAuthenticator(c.guangya)
-                ok = auth.creds.is_configured
-                auth.close()
-                if ok and c.scraper.guangya_direct_url_fallback:
-                    cloud_ctx = GuangyaCloudService(c.guangya)
-                with LocalStrmPipeline(
-                    c,
-                    db,
-                    guangya_url_resolver=cloud_ctx.get_download_url if cloud_ctx else None,
-                ) as pipe:
-                    pipe.run(incremental=True)
-            finally:
-                if cloud_ctx:
-                    cloud_ctx.close()
-
-        scheduler.add_job(
-            _scheduled_organize,
-            CronTrigger.from_crontab(cfg.schedule.organize_cron),
-            id="cloud_organize",
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _scheduled_scrape,
-            CronTrigger.from_crontab(cfg.schedule.scrape_cron),
-            id="local_strm_scrape",
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.start()
-        logger.info(
-            "定时调度器已启用: 网盘整理=(%s), 本地刮削=(%s)",
-            cfg.schedule.organize_cron,
-            cfg.schedule.scrape_cron,
-        )
-
     web_app = create_web_app(config)
-    bind_host = host or cfg.schedule.web_host
-    bind_port = port or cfg.schedule.web_port
-    try:
-        uvicorn.run(web_app, host=bind_host, port=bind_port, log_level="info")
-    finally:
-        if scheduler is not None:
-            scheduler.shutdown(wait=False)
+    uvicorn.run(web_app, host=host or cfg.schedule.web_host, port=port or cfg.schedule.web_port, log_level="info")
 
 
 def main() -> None:

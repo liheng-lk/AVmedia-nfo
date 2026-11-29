@@ -324,3 +324,23 @@ def test_independent_poster_and_nfo_outputs(tmp_path, mock_ttd_media_server):
         assert path.with_suffix(".nfo").read_bytes() == before
         assert pipe.run_outputs("poster")["skipped"] == 1
     assert any(event == "result" and data["file"] == str(path) and data["status"] == "success" for event,data in events)
+
+def test_uncoded_manual_uses_cloud_link_first(tmp_path, monkeypatch):
+    cfg=AppConfig()
+    root=tmp_path/"library"
+    folder=root/"旅行记录"
+    folder.mkdir(parents=True)
+    cfg.scraper.strm_library_dir=str(root)
+    path=folder/"旅行记录.strm"
+    path.write_text("http://localhost/playgy/1960000000000000099",encoding="utf-8")
+    calls=[]
+    with LocalStrmPipeline(cfg,StateDatabase(tmp_path/"state.db"),guangya_url_resolver=lambda fid: "https://example.test/direct.mp4") as pipe:
+        def capture(url,target,**kwargs):
+            calls.append(url)
+            target.write_bytes(b"fake-poster")
+            return target
+        monkeypatch.setattr(pipe.screenshot,"extract_poster",capture)
+        result=pipe.run_outputs("uncoded")
+        assert result["success"]==1 and path.with_suffix(".nfo").exists()
+        assert calls==["https://example.test/direct.mp4"]
+        assert pipe.run_outputs("uncoded")["skipped"]==1

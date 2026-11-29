@@ -23,5 +23,5 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./tgtodrive/db:/app/ttd_db # 改为已有 TTD 的 /app/db 对应宿主机路径
-      - ./media/adult:/media/adult # 改为已有媒体库的宿主机路径
+      - ./media/adult:/media/adult # 必须与 TTD / Emby 使用同一个宿主机目录 # 改为已有媒体库的宿主机路径
     restart: unless-stopped

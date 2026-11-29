@@ -24,7 +24,7 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./tgtodrive/db:/app/ttd_db
-      - ./media/adult:/media/adult
+      - ./media/adult:/media/adult # 必须与 TTD / Emby 使用同一个宿主机目录
     restart: unless-stopped
 
   tgtodrive:

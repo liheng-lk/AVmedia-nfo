@@ -210,7 +210,7 @@ class GuangyaCloudService:
         assert last_exc is not None
         raise last_exc
 
-    def list_dir(self, parent_id: str = "", page_size: int = 100) -> List[GuangyaFileEntry]:
+    def list_dir(self, parent_id: str = "", page_size: int = 100, *, strict: bool = False) -> List[GuangyaFileEntry]:
         """List all entries (folders + files) inside `parent_id` across all pages."""
         entries: List[GuangyaFileEntry] = []
         seen_ids: set[str] = set()
@@ -224,7 +224,14 @@ class GuangyaCloudService:
                 page=page,
                 page_size=page_size,
             )
+            if strict:
+                candidates = [resp] + ([resp.get('data')] if isinstance(resp, dict) else [])
+                valid = any(isinstance(node, list) or (isinstance(node, dict) and any(isinstance(node.get(key), list) for key in ('list','fileList','files','items','records','dataSource'))) for node in candidates)
+                if not valid or (isinstance(resp, dict) and (resp.get('success') is False or resp.get('error'))):
+                    raise RuntimeError('目录响应异常，拒绝清理')
             raw_items = _extract_list_items(resp)
+            if strict and any(_normalize_entry(item, default_parent_id=parent_id) is None for item in raw_items):
+                raise RuntimeError('目录条目异常，拒绝清理')
             if not raw_items:
                 break
 
@@ -250,6 +257,7 @@ class GuangyaCloudService:
         *,
         skip_dir_ids: Optional[set[str]] = None,
         rel_prefix: str = "",
+        on_dir=None,
     ) -> Iterator[Tuple[str, GuangyaFileEntry]]:
         """Recursively yield `(relative_dir_path, file_entry)` for all files under `root_dir_id`."""
         skip = skip_dir_ids or set()
@@ -267,9 +275,9 @@ class GuangyaCloudService:
 
         for sub in subdirs:
             sub_rel = f"{rel_prefix}/{sub.name}".strip("/")
-            yield from self.walk_files(
-                sub.file_id, skip_dir_ids=skip, rel_prefix=sub_rel
-            )
+            if on_dir:
+                on_dir(sub, sub_rel)
+            yield from self.walk_files(sub.file_id, skip_dir_ids=skip, rel_prefix=sub_rel, on_dir=on_dir)
 
     @staticmethod
     def looks_like_dir_id(path_or_id: str) -> bool:
@@ -369,8 +377,8 @@ class GuangyaCloudService:
             except RuntimeError:
                 raise
             except Exception as exc:
-                logger.debug("轮询光鸭任务状态跳过 (taskId=%s): %s", task_id, exc)
-                return
+                logger.debug("轮询光鸭任务状态异常 (taskId=%s): %s", task_id, exc)
+        raise TimeoutError(f"光鸭文件操作未确认完成 (taskId={task_id})")
 
     def move_files(self, file_ids: List[str], target_parent_id: str) -> Dict[str, Any]:
         """Move one or more files into `target_parent_id` and wait for async completion."""

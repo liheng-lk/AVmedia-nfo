@@ -232,3 +232,20 @@ def test_uncoded_same_stem_collision_never_moves_second_video(tmp_path: Path) ->
     assert sdk.nodes["105"]["parentId"] == "100"
     assert sdk.nodes["105"]["fileName"] == "周末自拍无编号高清.mkv"
     assert sdk.nodes["104"]["parentId"] != "100"
+
+def test_cleanup_only_emptied_source_children(tmp_path):
+    sdk = FakeGuangyaSDK()
+    sdk.nodes["201"] = dict(fileId="201",fileName="aaa",parentId="100",fileSize=0,resType=2,fileType=0)
+    sdk.nodes["202"] = dict(fileId="202",fileName="keep",parentId="100",fileSize=0,resType=2,fileType=0)
+    sdk.nodes["203"] = dict(fileId="203",fileName="note.txt",parentId="202",fileSize=1,resType=1,fileType=1)
+    sdk.nodes["104"]["parentId"]="201"
+    sdk.nodes["103"]["parentId"]="202"
+    cloud = _make_service(tmp_path,sdk)
+    cfg = CloudOrganizeConfig(dry_run=False,source_dirs=["/待整理"],target_root_dir="/AV整理库")
+    db=StateDatabase(tmp_path/"state.db")
+    preview=CloudOrganizer(cfg,cloud,db).run(dry_run=True)
+    assert preview.deleted_empty_dirs==0 and not sdk.deleted_ids
+    result=CloudOrganizer(cfg,cloud,db).run()
+    assert result.deleted_empty_dirs==1
+    assert "201" in sdk.deleted_ids
+    assert "100" not in sdk.deleted_ids and "202" not in sdk.deleted_ids and "203" not in sdk.deleted_ids

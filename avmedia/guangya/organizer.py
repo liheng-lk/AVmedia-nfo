@@ -52,6 +52,7 @@ class OrganizeReport:
     organized_uncoded: int = 0
     skipped: int = 0
     errors: int = 0
+    deleted_empty_dirs: int = 0
     top_dir_ids: Dict[str, str] = field(default_factory=dict)
     actions: List[OrganizeAction] = field(default_factory=list)
 
@@ -64,6 +65,7 @@ class OrganizeReport:
             "organized_uncoded": self.organized_uncoded,
             "skipped": self.skipped,
             "errors": self.errors,
+            "deleted_empty_dirs": self.deleted_empty_dirs,
             "top_dir_ids": dict(self.top_dir_ids),
             "actions": [a.__dict__ for a in self.actions[-200:]],
         }
@@ -141,6 +143,10 @@ class CloudOrganizer:
         today_str = datetime.now().strftime("%Y%m%d")
         collected: list[tuple[str, GuangyaFileEntry]] = []
 
+        source_roots = []
+        discovered_dirs = {}
+        moved_parents = set()
+        seen_files = set()
         for src_spec in self.config.source_dirs:
             emit('message', detail=f'扫描源目录：{src_spec}')
             try:
@@ -151,14 +157,21 @@ class CloudOrganizer:
                 emit('message', detail=f'源目录不存在：{src_spec}')
                 continue
 
-            walk_skip = set(skip_ids)
             if src_id == target_root_id:
-                walk_skip.discard(target_root_id)
+                report.errors += 1
+                emit("message", detail="源目录与整理目标相同，拒绝整理")
+                continue
+            source_roots.append((src_spec, src_id))
 
+        protected = {src_id for _, src_id in source_roots} | skip_ids | {"", "0"}
+        for src_spec, src_id in source_roots:
             logger.info("开始扫描光鸭目录 '%s' (dir_id=%s, dry_run=%s)...", src_spec, src_id, is_dry)
-            for rel_dir, entry in self.cloud.walk_files(src_id, skip_dir_ids=walk_skip):
-                if not self.is_video_file(entry.name):
+            def remember_dir(item, rel):
+                discovered_dirs[item.file_id] = (item.parent_id, item.name, rel.count("/"))
+            for rel_dir, entry in self.cloud.walk_files(src_id, skip_dir_ids=skip_ids, on_dir=remember_dir):
+                if not self.is_video_file(entry.name) or entry.file_id in seen_files:
                     continue
+                seen_files.add(entry.file_id)
                 collected.append((rel_dir, entry))
 
         # Sort largest files first so highest-bitrate/1080p version claims primary {code}.{ext}
@@ -188,11 +201,39 @@ class CloudOrganizer:
             target = f'{action.target_rel_dir}/{action.new_name}' if action and action.new_name else ''
             detail = action.detail if action else ''
             kind = action.action if action else ('error' if status == 'error' else 'skip')
+            if not is_dry and status == 'success' and kind in {'organize_coded','organize_uncoded','delete_small'} and entry.parent_id not in protected:
+                moved_parents.add(entry.parent_id)
             if status == 'error' and not detail:
                 detail = '操作失败，请查看实时日志'
             emit('result', key=entry.file_id, file=source, status=status, action=kind, target=target, detail=detail)
             logger.info('[网盘 %d/%d] %s：%s → %s %s', report.scanned_videos, len(collected), kind, source, target, detail)
 
+        if not is_dry and self.config.cleanup_empty_source_dirs and moved_parents:
+            candidates = set()
+            for parent in moved_parents:
+                while parent in discovered_dirs and parent not in protected and parent not in candidates:
+                    candidates.add(parent)
+                    parent = discovered_dirs[parent][0]
+            emit('phase', phase='空目录清理', detail='保护源根目录和整理目标')
+            emit('total', total=len(candidates))
+            for fid in sorted(candidates, key=lambda x: discovered_dirs[x][2], reverse=True):
+                parent, name, _ = discovered_dirs[fid]
+                emit('start', file=name, key=fid)
+                try:
+                    siblings = self.cloud.list_dir(parent, strict=True)
+                    if not any(node.file_id == fid and node.is_dir for node in siblings):
+                        status, detail = 'skipped', '目录已不存在或位置改变'
+                    elif self.cloud.list_dir(fid, strict=True):
+                        status, detail = 'skipped', '目录非空，保留'
+                    else:
+                        self.cloud.delete_files([fid])
+                        report.deleted_empty_dirs += 1
+                        status, detail = 'success', '空目录已移入回收站'
+                    emit('result', file=name, key=fid, status=status, action='空目录清理', detail=detail)
+                    logger.info('[空目录] %s：%s', name, detail)
+                except Exception as exc:
+                    report.errors += 1
+                    emit('result', file=name, key=fid, status='error', action='空目录清理', detail=str(exc))
         if not is_dry and self.config.organize_folders and target_root_id:
             try:
                 for child in self.cloud.list_dir(target_root_id):
