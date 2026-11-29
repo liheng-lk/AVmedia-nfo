@@ -98,6 +98,7 @@ scraper:
   coded_subdir: "有番号"
   uncoded_subdir: "无番号"
   incremental: true
+  max_workers: 4            # 刮削并发度（建议 3-6）
 
   # 多源刮削配置
   providers:
