@@ -155,7 +155,7 @@ schedule:
   web_port: 8090
   # 单用户登录（管理员模式）
   web_username: "admin"
-  web_password: ""          # 建议设置密码，留空则免密
+  web_password: ""          # 必须设置管理员密码；留空时管理 API 将锁定并返回 503
   web_access_token: ""      # 兼容旧版 Token（优先使用用户名密码）
   state_db_path: "/app/data/state.db"
   log_level: "INFO"

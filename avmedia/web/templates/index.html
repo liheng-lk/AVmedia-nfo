@@ -477,9 +477,9 @@
     async function api(url, opts = {}) {
       opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       const resp = await fetch(url, opts);
-      if (resp.status === 401) {
+      if (resp.status === 401 || resp.status === 503) {
         window.location.href = '/login';
-        throw new Error('未登录');
+        throw new Error('未登录或尚未配置管理员密码');
       }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || '请求失败');

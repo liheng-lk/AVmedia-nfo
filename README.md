@@ -67,12 +67,12 @@ mkdir -p config data logs media/adult tgtodrive/db emby/config
 cp config/config.example.yaml config/config.yaml
 ```
 
-按需编辑 `.env` 中的 `MEDIA_ADULT_DIR`（宿主机本地媒体库路径）与 `TTD_WEB_PASSWORD`（TgtoDrive 管理密码）。
+按需编辑 `.env` 中的配置。**必须设置 `AVMEDIA_WEB_PASSWORD` 为独立强密码**（AVmedia-nfo 管理后台密码）；`TTD_WEB_PASSWORD` 是 TgtoDrive 自身的管理密码，两者不要混用。未设置 AVmedia 管理密码时，管理 API 会被锁定。
 
 ### 2. 启动全套容器
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 启动后各服务默认端口（`network_mode: host`）：
@@ -97,31 +97,22 @@ docker compose up -d --build
 
 ---
 
-## Docker Hub 发布指南
+## Docker 镜像发布与更新
 
-**建议镜像名**：`lihenglk/avmedia-nfo`
+默认镜像：`ghcr.io/liheng-lk/avmedia-nfo:latest`。
 
 ```bash
-# 1. 登录 Docker Hub
-docker login
+# 首次部署或更新前拉取已发布镜像
+docker compose pull avmedia-manager
+docker compose up -d --no-build avmedia-manager
 
-# 2. 构建镜像
-docker build -t lihenglk/avmedia-nfo:latest .
-
-# 3. 推送到 Docker Hub
-docker push lihenglk/avmedia-nfo:latest
-
-# 4. （可选）打 tag 版本
-docker tag lihenglk/avmedia-nfo:latest lihenglk/avmedia-nfo:0.1.0
-docker push lihenglk/avmedia-nfo:0.1.0
+# 本地开发构建
+docker compose up -d --build
 ```
 
-使用时可将 `docker-compose.yml` 中的 `build:` 改为：
-```yaml
-image: lihenglk/avmedia-nfo:latest
-```
+GitHub Actions 会在 `main` 分支更新后运行完整测试；测试通过后构建并发布 `linux/amd64` 与 `linux/arm64` 镜像。推送 `v*` 标签时会同时发布版本标签，镜像还会带有提交 SHA 标签，便于精确回滚。
 
----
+默认发布到 GHCR。首次发布后，请在 GitHub 仓库的 Packages 中将镜像可见性设为 Public，NAS 才能免登录拉取。若希望同步发布到 Docker Hub，在仓库 Secrets 中添加 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`。
 
 ## 本地开发与测试
 

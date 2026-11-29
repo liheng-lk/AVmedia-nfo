@@ -331,10 +331,9 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         else:
             cfg = AppConfig()
         save_config(cfg, path)
-        return cfg
-
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    cfg = AppConfig.model_validate(raw)
+    else:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        cfg = AppConfig.model_validate(raw)
 
     # Allow convenient environment variable overrides in Docker
     if os.environ.get("AVMEDIA_STRM_DIR"):

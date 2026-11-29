@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
@@ -19,7 +20,8 @@ from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
-from avmedia.web.login_routes import router as login_router
+from avmedia.web.auth import get_session_user
+from avmedia.web.login_routes import create_login_router
 
 logger = logging.getLogger(__name__)
 
@@ -81,16 +83,35 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return StateDatabase(cfg.schedule.state_db_path)
 
     def verify_token(
+        request: Request,
         x_access_token: Optional[str] = Header(default=None),
         token: Optional[str] = Query(default=None),
     ) -> None:
         cfg = get_cfg()
         expected = cfg.schedule.web_access_token.strip()
-        if not expected:
-            return
         provided = (x_access_token or token or "").strip()
-        if provided != expected:
-            raise HTTPException(status_code=401, detail="无效的 Web 访问令牌 (X-Access-Token)")
+        session_user = get_session_user(request.cookies.get("avmedia_session"))
+
+        # Keep legacy API-token authentication for scripts and integrations.
+        if expected and provided and secrets.compare_digest(provided, expected):
+            return
+
+        # Browser sessions created by the admin login are also valid API credentials.
+        if session_user:
+            return
+
+        if expected:
+            raise HTTPException(status_code=401, detail="无效的 Web 访问令牌或登录会话")
+
+        if not cfg.schedule.web_password.strip():
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "尚未设置管理员密码。请设置 schedule.web_password "
+                    "或环境变量 AVMEDIA_WEB_PASSWORD 后重启服务。"
+                ),
+            )
+        raise HTTPException(status_code=401, detail="请先登录")
 
     app = FastAPI(
         title="AVmedia-nfo 控制台",
@@ -99,7 +120,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     )
 
     # 挂载单用户登录路由
-    app.include_router(login_router)
+    app.include_router(create_login_router(cfg_file))
 
     def _run_background(task_name: str, job_fn: Callable[[], Any]) -> Dict[str, Any]:
         if not task_lock.acquire(blocking=False):
