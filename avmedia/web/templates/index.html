@@ -365,9 +365,9 @@
 </div>
       </div>
       <div id="page-organize" class="page"><div class="card"><h2>网盘整理</h2><p class="hint">仅对光鸭网盘进行识别、归档和可选小文件过滤，不生成 STRM 或元数据。</p><div id="organizeForm"></div><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存整理配置</button><button class="btn warning" onclick="runTask('/api/tasks/organize',{dry_run:true})">整理预览</button><button class="btn" onclick="runTask('/api/tasks/organize',{dry_run:false})">执行网盘整理</button></div></div></div>
-      <div id="page-strm" class="page"><div class="card"><h2>STRM 生成（TTD）</h2><p class="hint">由 TgtoDrive 生成 STRM。整理目录模式只同步有番号/无番号子目录；另一模式仅触发 TTD 已配置任务，不承诺全量重建。</p><div id="ttdForm"></div><div id="localForm"></div><p id="inventory" class="hint">读取本地媒体库统计…</p><div class="btn-group"><button class="btn secondary" onclick="loadInventory()">刷新本地数量</button><button class="btn" onclick="runTask('/api/tasks/ttd-sync',{mode:'organized'})">生成 STRM（TTD）</button><button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync',{mode:'configured'})">触发 TTD 已配置任务</button></div></div></div>
+      <div id="page-strm" class="page"><div class="card"><h2>STRM 生成（TTD）</h2><p class="hint">由 TgtoDrive 生成 STRM。整理目录模式只同步有番号/无番号子目录；另一模式仅触发 TTD 已配置任务，不承诺全量重建。</p><div id="ttdForm"></div><div id="localForm"></div><p id="inventory" class="hint">读取本地媒体库统计…</p><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存 STRM 配置</button><button class="btn secondary" onclick="loadInventory()">刷新本地数量</button><button class="btn" onclick="runTask('/api/tasks/ttd-sync',{mode:'organized'})">生成 STRM（TTD）</button><button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync',{mode:'configured'})">触发 TTD 已配置任务</button></div></div></div>
       <div id="page-scrape" class="page"><div class="card"><h2>STRM 刮削与本地整理</h2><p class="hint">仅处理本地 STRM；增量跳过完整记录，全量重新刮削。独立海报/NFO 任务不移动 STRM，默认不覆盖。</p><div id="scraperForm"></div><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存刮削配置</button><button class="btn" onclick="runTask('/api/tasks/scrape',{incremental:true})">增量刮削</button><button class="btn warning" onclick="runTask('/api/tasks/scrape',{incremental:false})">全量刮削</button><button class="btn secondary" onclick="runTask('/api/tasks/posters',{overwrite:false})">提取缺失海报</button><button class="btn secondary" onclick="runTask('/api/tasks/nfo',{overwrite:false})">生成缺失 NFO</button></div></div></div>
-      <div id="page-emby" class="page"><div class="card"><h2>Emby 联动</h2><p class="hint">测试 API、获取媒体库并选择刷新范围。自动刷新开关仅控制刮削后联动；手动刷新不受开关限制。</p><div id="embyForm"></div><div class="btn-group"><button class="btn" onclick="runTask('/api/tasks/emby-refresh',{})">刷新 Emby 媒体库</button></div></div></div>
+      <div id="page-emby" class="page"><div class="card"><h2>Emby 联动</h2><p class="hint">测试 API、获取媒体库并选择刷新范围。自动刷新开关仅控制刮削后联动；手动刷新不受开关限制。</p><div id="embyForm"></div><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存 Emby 配置</button><button class="btn" onclick="runTask('/api/tasks/emby-refresh',{})">刷新 Emby 媒体库</button></div></div></div>
 
       <!-- Auth -->
       <div id="page-auth" class="page">
@@ -452,7 +452,7 @@
           <div class="form-group"><label>登录密码</label><input id="cfgTtdPassword" type="password" autocomplete="new-password"></div>
           <div class="form-group"><label>OpenAPI Token（可选）</label><input id="cfgTtdToken" type="password" autocomplete="off"></div>
           <div class="form-group"><label>TTD 容器 STRM 路径</label><input id="cfgTtdStrm"></div>
-          <div class="form-group"><label>STRM 来源名称</label><input id="cfgTtdSource"></div>
+          <div class="form-group"><label>STRM 来源名称</label><input id="cfgTtdSource"></div><div class="form-group"><label>截图播放地址重写（可选）</label><input id="cfgTtdRewrite" placeholder="http://127.0.0.1:12366"></div>
         </div><button class="btn secondary" onclick="testService('ttd')">保存并测试 TTD</button></div>
         <div class="card" id="embySettings"><h2>Emby 配置</h2><div class="form-grid">
           <div class="form-group"><label>服务地址</label><input id="cfgEmbyUrl" type="url"></div>
@@ -463,7 +463,8 @@
         <div class="card" id="scraperSettings"><h2>刮削配置</h2><div class="form-grid">
           <div class="form-group"><label>并发数</label><input id="cfgWorkers" type="number" min="1"></div><div class="form-group"><label>本地散落 STRM 自动归档</label><select id="cfgLocalOrganize"><option value="true">开启</option><option value="false">关闭</option></select></div>
           <div class="form-group"><label>代理地址</label><input id="cfgProxy"></div>
-        </div><div class="btn-group">
+        </div></div>
+        <div class="card"><div class="btn-group">
           <button class="btn" onclick="saveConfigFromForm()">保存配置</button>
           <button class="btn secondary" onclick="loadConfig()">重新加载</button>
         </div></div>
@@ -577,6 +578,7 @@
         if (!confirm('此操作可能移动网盘文件并将小文件放入回收站。确认执行？')) return;
       }
       try {
+        if (!currentCfg && !document.getElementById('page-dashboard').classList.contains('active')) {showToast('配置尚未加载，请重新进入页面'); return;}
         if (currentCfg && !await saveConfigFromForm()) return;
         const res = await api(url, { method: 'POST', body: JSON.stringify(body) });
         showToast('已启动：' + (res.task || '任务'));
@@ -703,7 +705,7 @@
       cfgSmall:['organize','enable_small_file_filter','bool'],cfgRename:['organize','enable_rename','bool'],cfgFolders:['organize','organize_folders','bool'],cfgCodedDir:['organize','coded_dir_template'],cfgLocalOrganize:['scraper','organize_loose_strm','bool'],
       cfgTtdUrl: ['tgtodrive','base_url'], cfgTtdUser: ['tgtodrive','web_username'],
       cfgTtdPassword: ['tgtodrive','web_password'], cfgTtdToken: ['tgtodrive','openapi_token'],
-      cfgTtdStrm: ['tgtodrive','container_strm_dir'], cfgTtdSource: ['tgtodrive','strm_source_name'],
+      cfgTtdStrm: ['tgtodrive','container_strm_dir'], cfgTtdSource: ['tgtodrive','strm_source_name'], cfgTtdRewrite: ['tgtodrive','play_url_host_rewrite'],
       cfgEmbyUrl: ['emby','server_url'], cfgEmbyKey: ['emby','api_key'],
       cfgEmbyEnabled: ['emby','enabled','bool'], cfgEmbyLibrary: ['emby','library_id'],
       cfgWorkers: ['scraper','max_workers','number'], cfgProxy: ['scraper','proxy']

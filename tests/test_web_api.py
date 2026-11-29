@@ -308,3 +308,26 @@ def test_ttd_organized_sync_does_not_fallback_and_emby_refresh(tmp_path, monkeyp
     assert result["task"]["last_result"]["ok"]
     assert result["progress"]["state"] == "submitted"
     assert calls == ["http://127.0.0.1:8096/emby/Items/42/Refresh"]
+
+
+def test_ttd_manual_folder_sync_confirms_only_successful_completion():
+    import httpx
+    from avmedia.config import TgtoDriveConfig
+    from avmedia.ttd.client import TgtoDriveClient
+    requests = []
+    def handler(req):
+        requests.append((req.method, req.url.path))
+        assert req.headers["Authorization"] == "Bearer test-token"
+        if req.url.path == "/api/manual-strm-sync/run":
+            import json
+            assert json.loads(req.content) == {"provider":"guangya","folder_id":"123459","strm_dir":"/app/strm"}
+            return httpx.Response(202,json={"success":True,"task_id":"task-1"})
+        if req.url.path == "/api/manual-strm-groups":
+            return httpx.Response(200,json={"tasks":{"task-1":{"status":"completed","running":False}}})
+        raise AssertionError(req.url)
+    cfg = TgtoDriveConfig(openapi_token="test-token")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        with TgtoDriveClient(cfg,http_client=http) as client:
+            result = client.trigger_strm_sync(folder_ids=["123459"],wait=True)
+    assert result["triggered"] and result["confirmed"]
+    assert requests == [("POST","/api/manual-strm-sync/run"),("GET","/api/manual-strm-groups")]

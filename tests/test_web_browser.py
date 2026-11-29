@@ -36,8 +36,12 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
         def __init__(self, config): pass
         def __enter__(self): return self
         def __exit__(self, *args): pass
+        def resolve_dir_id(self, path, **kwargs):
+            assert path == "/整理库"
+            return "123458"
         def list_dir(self, parent_id):
             return {
+                "123458": [SimpleNamespace(file_id="123459",name="无番号",is_dir=True)],
                 "": [SimpleNamespace(file_id="123456",name="待整理",is_dir=True),
                      SimpleNamespace(file_id="123458",name="整理库",is_dir=True)],
                 "123456": [SimpleNamespace(file_id="123457",name="子目录",is_dir=True)],
@@ -50,7 +54,16 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
         def check_health(self): return {"reachable":True}
         def test_connection(self):
             assert self.config.base_url == "http://ttd.test:12366"
-            return {"ok":True,"message":"TTD API 验证成功"}
+            return {"ok":True,"message":"TTD API 验证成功","guangya_logged_in":True}
+        def trigger_strm_sync(self, *, folder_ids, wait, progress):
+            assert folder_ids == ["123459"] and wait
+            assert self.config.container_strm_dir == "/app/strm"
+            root = media / "STRM子目录"
+            (root / "旅行记录.strm").write_text("http://localhost/test", encoding="utf-8")
+            progress("phase",phase="TTD STRM 生成")
+            progress("total",total=1)
+            progress("result",file="123459",status="success",action="STRM 同步")
+            return {"triggered":True,"confirmed":True}
 
     monkeypatch.setattr(web, "GuangyaCloudService", FakeCloud)
     monkeypatch.setattr(web, "TgtoDriveClient", FakeTTD)
@@ -60,6 +73,13 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
         assert kwargs["headers"]["X-Emby-Token"] == "emby-test"
         return httpx.Response(200,json=[{"ItemId":"42","Name":"测试库"}])
     monkeypatch.setattr(web.httpx, "get", fake_emby_get)
+    emby_calls = []
+    def fake_emby_post(url, **kwargs):
+        assert url == "http://emby.test:8096/emby/Items/42/Refresh"
+        assert kwargs["headers"]["X-Emby-Token"] == "emby-test"
+        emby_calls.append(url)
+        return httpx.Response(204)
+    monkeypatch.setattr(web.httpx, "post", fake_emby_post)
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -117,14 +137,20 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
                 saved = load_config(cfg_path)
                 assert saved.organize.source_dirs == ["/待整理/子目录"]
                 assert saved.tgtodrive.strm_output_dir == str(media / "STRM子目录")
-                (media / "STRM子目录" / "旅行记录.strm").write_text("http://localhost/test", encoding="utf-8")
                 page.locator('[data-page="strm"]').click()
                 playwright.expect(page.get_by_role("button",name="生成 STRM（TTD）")).to_be_visible()
+                page.get_by_role("button",name="生成 STRM（TTD）").click()
+                playwright.expect(page.locator("#taskResult")).to_contain_text('"local_delta": 1', timeout=10000)
+                assert (media / "STRM子目录" / "旅行记录.strm").exists()
                 page.locator('[data-page="scrape"]').click()
                 playwright.expect(page.get_by_role("button",name="提取缺失海报")).to_be_visible()
                 page.get_by_role("button",name="生成缺失 NFO").click()
                 playwright.expect(page.locator("#progressItems")).to_contain_text("旅行记录.strm", timeout=10000)
                 playwright.expect(page.locator("#progressCounts")).to_contain_text("成功 1")
+                page.locator('[data-page="emby"]').click()
+                page.get_by_role("button",name="刷新 Emby 媒体库").click()
+                playwright.expect(page.locator("#taskResult")).to_contain_text("外部请求已提交",timeout=10000)
+                assert len(emby_calls) == 1
             finally:
                 browser.close()
     finally:
