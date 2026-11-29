@@ -15,6 +15,8 @@ AVmedia-nfo 是一套面向个人媒体库的自动化解决方案，专为「�
 - 无编码工作台：自动截图 + 待人工完善 + 一键转正。
 - 官方光鸭登录：支持扫码与短信验证码，Token 自动续期。
 - Emby NFO 优先：生成标准 NFO + poster.jpg + fanart.jpg。
+- 单用户登录：管理员模式，支持用户名密码登录。
+- 海报模糊：可选高斯模糊，支持生成模糊版或覆盖原图。
 
 **适用场景：** 光鸭云盘存储媒体文件 → 本地 Emby 海报墙。
 
@@ -83,6 +85,18 @@ docker compose up -d --build
 
 ---
 
+## 配置教程
+
+完整配置说明请查看：**[docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md)**
+
+主要包含：
+- 单用户登录（管理员模式）配置
+- 海报模糊选项
+- 网盘整理、刮削、Emby 等全部参数说明
+- 环境变量与常见问题
+
+---
+
 ## Docker Hub 发布指南
 
 **建议镜像名**：`lihenglk/avmedia-nfo`
@@ -123,3 +137,4 @@ pytest -v
 - 刮削并发度可在 `config.yaml` 的 `scraper.max_workers` 中调整（建议 3-6）。
 - 首次运行建议先开启 `organize.dry_run: true` 预览整理计划。
 - 无编码视频可通过 Web 控制台「待人工完善」工作台进行识图与转正。
+- 登录与模糊详细配置请参见 [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md)。
