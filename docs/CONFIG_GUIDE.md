@@ -58,7 +58,7 @@ scraper:
 | `dry_run` | 演练模式（不实际修改） | 首次运行设 `true` |
 | `min_video_size_mb` | 小文件过滤阈值（MB） | `120` |
 | `coded_dir_template` | 有编码归档模板 | `有番号/{code}` |
-| `uncoded_dir_template` | 无编码归档模板 | `无番号/未知-{date}-{seq:03d}` |
+| `uncoded_dir_template` | 旧版兼容字段，固定使用原文件主名归档 | `无番号/{stem}` |
 
 ### 2.3 TgtoDrive（tgtodrive）
 
@@ -131,4 +131,4 @@ scraper:
 
 ### 无番号视频命名
 
-无番号视频仅归档，不改变原始文件名（包括大小写和视频扩展名）。本地 STRM 与 NFO 使用同一原始主文件名。旧版配置中的 `uncoded_filename_template` 不再生效，无需修改旧配置即可升级。已经被旧版重命名为 `video` 的历史文件不会自动恢复，避免误改或覆盖现有媒体库。
+无番号视频按原文件主名建立独立目录，不改变原始文件名（包括大小写和视频扩展名）。本地 STRM 与 NFO 使用同一原始主文件名；网盘目录中的不合法字符按原有规则替换。旧版配置中的 `uncoded_filename_template` 和 `uncoded_dir_template` 不再生效，无需修改旧配置即可升级。目录同名冲突时保留原位置并记录错误，不自动改名或覆盖。旧版已归档目录和已改为 `video` 的历史文件不会自动迁移。

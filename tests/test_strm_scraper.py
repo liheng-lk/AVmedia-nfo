@@ -168,8 +168,8 @@ def test_local_strm_pipeline_coded_and_uncoded_and_promote(
         file_id="1960000000000000099",
         original_name="神秘温泉旅行记录.mp4",
         new_name="神秘温泉旅行记录.mp4",
-        folder_name="未知-20261128-001",
-        target_rel_dir="无番号/未知-20261128-001",
+        folder_name="神秘温泉旅行记录",
+        target_rel_dir="无番号/神秘温泉旅行记录",
     )
 
     # Create TTD-generated STRM files mirroring Stage 1 structure
@@ -179,7 +179,7 @@ def test_local_strm_pipeline_coded_and_uncoded_and_promote(
         f"{mock_ttd_media_server}/playgy/1960000000000000001\n", encoding="utf-8"
     )
 
-    uncoded_dir = media_dir / "无番号" / "未知-20261128-001"
+    uncoded_dir = media_dir / "无番号" / "神秘温泉旅行记录"
     uncoded_dir.mkdir(parents=True)
     uncoded_strm = uncoded_dir / "神秘温泉旅行记录.strm"
     uncoded_strm.write_text(
@@ -278,17 +278,22 @@ def test_loose_uncoded_strm_keeps_filename_and_cloud_manifest(tmp_path: Path) ->
     src = root / "周末 旅行 [高清].strm"
     url = f"http://127.0.0.1:12366/playgy/{file_id}"
     src.write_text(url, encoding="utf-8")
-    existing = root / cfg.scraper.uncoded_subdir / "未知-20261129-001"
+    existing = root / cfg.scraper.uncoded_subdir / src.stem
     existing.mkdir(parents=True)
     (existing / src.name).write_text("keep", encoding="utf-8")
     with LocalStrmPipeline(cfg, db) as pipe:
         parsed = parse_media_filename(src.name)
         assert not parsed.is_coded
+        with pytest.raises(FileExistsError):
+            pipe._ensure_standard_local_layout(src, root, parsed, "20261129", file_id)
+        assert src.read_text(encoding="utf-8") == url
+        assert (existing / src.name).read_text(encoding="utf-8") == "keep"
+        (existing / src.name).unlink()
+        existing.rmdir()
         dest = pipe._ensure_standard_local_layout(src, root, parsed, "20261129", file_id)
         assert dest.name == src.name
-        assert dest.parent.name == "未知-20261129-002"
+        assert dest.parent.name == src.stem
         assert dest.read_text(encoding="utf-8") == url
         assert not src.exists()
-        assert (existing / src.name).read_text(encoding="utf-8") == "keep"
         assert db.lookup_manifest(file_id=file_id)["original_name"] == original
         assert pipe._ensure_standard_local_layout(dest, root, parsed, "20261129", file_id) == dest

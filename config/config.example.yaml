@@ -57,7 +57,7 @@ organize:
   # 3) 网盘分类归档目录规则（TgtoDrive 同步此目录后即可 1:1 映射到本地 /media/adult）
   organize_folders: true
   coded_dir_template: "有番号/{code}"                 # 也可改为 "有番号/{maker}/{code}" 或 "有番号/{actor}/{code}"
-  uncoded_dir_template: "无番号/未知-{date}-{seq:03d}"
+  # 无番号视频固定按 无番号/原文件主名/ 归档（旧目录模板不再生效）。
   # 无番号视频始终保留原文件名（包括扩展名），无需设置重命名模板。
   maker_prefix_map:
     SSIS: "S1"

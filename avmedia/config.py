@@ -101,8 +101,8 @@ class CloudOrganizeConfig(BaseModel):
         ),
     )
     uncoded_dir_template: str = Field(
-        default="无番号/未知-{date}-{seq:03d}",
-        description="无番号视频的相对归档目录模板（相对于 target_root_dir）。支持: {date}, {seq}, {stem}",
+        default="无番号/{stem}",
+        description="旧版兼容字段，无番号视频固定按无番号/原文件主名归档，不再使用日期序号模板",
     )
     uncoded_filename_template: str = Field(
         default="{original_name}",
@@ -189,7 +189,7 @@ class ScraperConfig(BaseModel):
     )
     organize_loose_strm: bool = Field(
         default=True,
-        description="若发现未按 有番号/{CODE}/ 或 无番号/未知-xxx/ 归档的散落 STRM，是否在本地自动归档到对应子目录",
+        description="若发现未按 有番号/{CODE}/ 或 无番号/原文件主名/ 归档的散落 STRM，是否在本地自动归档到对应子目录",
     )
     coded_subdir: str = Field(default="有番号", description="有番号本地子目录名")
     uncoded_subdir: str = Field(default="无番号", description="无番号本地子目录名")

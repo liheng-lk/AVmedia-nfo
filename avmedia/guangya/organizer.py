@@ -289,21 +289,20 @@ class CloudOrganizer:
             folder_name = target_rel_dir.rsplit("/", 1)[-1] if target_rel_dir else parsed.code
             action_kind = "organize_coded"
         else:
-            seq = self.db.next_unknown_seq(today_str)
-            clean_stem = _sanitize_cloud_segment(Path(entry.name).stem)
-            target_rel_dir = self.config.uncoded_dir_template.format(
-                date=today_str,
-                seq=seq,
-                stem=clean_stem,
-            ).strip("/")
-            folder_name = target_rel_dir.rsplit("/", 1)[-1] if target_rel_dir else f"未知-{today_str}-{seq:03d}"
+            # One uncoded video per original-stem directory; ignore legacy date templates.
+            folder_name = _sanitize_cloud_segment(Path(entry.name).stem)
+            if folder_name in {".", ".."}:
+                folder_name = "未命名"
+            target_rel_dir = f"无番号/{folder_name}"
             # Uncoded media keeps the exact original basename and extension.
             # Ignore legacy uncoded_filename_template values (including video.{ext}).
             new_name = entry.name
             action_kind = "organize_uncoded"
 
         effective_dir_key = target_rel_dir if self.config.organize_folders else rel_dir
-        taken_set = allocated_names.setdefault(effective_dir_key, set())
+        # Uncoded directories must not group distinct videos, even if their extensions differ.
+        allocation_key = effective_dir_key if parsed.is_coded else effective_dir_key.casefold()
+        taken_set = allocated_names.setdefault(allocation_key, set())
 
         if not self.config.organize_folders and new_name == entry.name:
             taken_set.add(new_name.lower())
@@ -312,6 +311,22 @@ class CloudOrganizer:
 
         try:
             dest_dir_id = ""
+            if not parsed.is_coded and self.config.organize_folders:
+                if taken_set:
+                    raise FileExistsError(f"无番号目录已被其他视频占用，保留原位置: {target_rel_dir}")
+                # Check existing destination during preview as well, without creating folders.
+                if target_root_id and target_root_id != "DRY_RUN_TARGET_ROOT":
+                    try:
+                        existing_id = self.cloud.ensure_dir_path(
+                            target_rel_dir.split("/"), root_parent_id=target_root_id,
+                            create_if_missing=False,
+                        )
+                    except FileNotFoundError:
+                        existing_id = None
+                    if existing_id is not None and any(
+                        item.file_id != entry.file_id for item in self.cloud.list_dir(existing_id)
+                    ):
+                        raise FileExistsError(f"无番号目录非空，保留原位置: {target_rel_dir}")
             if not is_dry and self.config.organize_folders and target_rel_dir:
                 segments = [
                     _sanitize_cloud_segment(s)
@@ -321,6 +336,11 @@ class CloudOrganizer:
                 dest_dir_id = self.cloud.ensure_dir_path(
                     segments, root_parent_id=target_root_id, create_if_missing=True
                 )
+                # Recheck uncoded destination before moving to avoid sharing a folder.
+                if not parsed.is_coded and any(
+                    item.file_id != entry.file_id for item in self.cloud.list_dir(dest_dir_id)
+                ):
+                    raise FileExistsError(f"无番号目录非空，保留原位置: {target_rel_dir}")
                 # Populate taken_set from existing cloud files in dest_dir_id once
                 if not taken_set:
                     for existing in self.cloud.list_dir(dest_dir_id):

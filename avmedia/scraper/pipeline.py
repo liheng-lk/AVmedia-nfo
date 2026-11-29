@@ -219,7 +219,7 @@ class LocalStrmPipeline:
         today_str: str,
         file_id: str,
     ) -> Path:
-        """If `organize_loose_strm` is enabled, ensure `.strm` resides in `有番号/{CODE}/` or `无番号/未知-xxx/`."""
+        """If `organize_loose_strm` is enabled, ensure `.strm` resides in `有番号/{CODE}/` or `无番号/<original stem>/`."""
         if not self.scfg.organize_loose_strm:
             return strm_file
 
@@ -256,23 +256,22 @@ class LocalStrmPipeline:
         if len(rel_parts) >= 3 and rel_parts[0] == uncoded_top:
             return strm_file
 
-        # Archive only; retain the exact STRM filename. Allocate an unused
-        # directory even if the database was reset or files are processed concurrently.
-        while True:
-            seq = self.db.next_unknown_seq(today_str)
-            folder_name = f"未知-{today_str}-{seq:03d}"
-            dest_dir = lib_root / uncoded_top / folder_name
-            try:
-                dest_dir.mkdir(parents=True, exist_ok=False)
-                break
-            except FileExistsError:
-                continue
+        # Archive only; retain the exact STRM filename and use its stem as folder name.
+        folder_name = strm_file.stem
+        if folder_name in {"", ".", ".."}:
+            raise ValueError(f"无番号文件主文件名不能用于目录: {strm_file.name}")
+        dest_dir = lib_root / uncoded_top / folder_name
+        # Atomic directory reservation: never overwrite or group different videos.
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            raise FileExistsError(f"无番号目录已存在，保留原位置: {dest_dir}") from exc
         dest_path = dest_dir / strm_file.name
 
         # Do not overwrite the cloud manifest's original filename.
         if not file_id or self.db.lookup_manifest(file_id=file_id) is None:
             self.db.save_manifest_entry(
-                file_id=file_id or f"local:{folder_name}",
+                file_id=file_id or f"local:{uncoded_top}/{folder_name}",
                 original_name=strm_file.name,
                 new_name=strm_file.name,
                 folder_name=folder_name,
@@ -530,7 +529,7 @@ class LocalStrmPipeline:
     def promote_unknown_to_coded(self, strm_path: str | Path, manual_code: str) -> ScrapeItemResult:
         """Manually assign an AV code (e.g. discovered via whos.tv / SauceNAO) to an uncoded STRM.
 
-        Moves `无番号/未知-xxx/<original>.strm` -> `有番号/{CODE}/{CODE}.strm`, cleans old files,
+        Moves `无番号/<original>/<original>.strm` -> `有番号/{CODE}/{CODE}.strm`, cleans old files,
         scrapes full metadata + cover, and marks the pending record resolved.
         """
         src_strm = Path(strm_path)
