@@ -671,10 +671,11 @@ class LocalStrmPipeline:
             self.notify_emby_refresh()
         return res
 
-    def notify_emby_refresh(self) -> bool:
+    def notify_emby_refresh(self, *, force: bool = False) -> bool:
         """Trigger Emby library scan via REST API when Stage 4 Emby notification is enabled."""
         ecfg = self.config.emby
-        if not ecfg.enabled or not ecfg.api_key:
+        if (not ecfg.enabled and not force) or not ecfg.api_key:
+            logger.warning("Emby 刷新未执行：未启用联动或缺少 API Key")
             return False
 
         base = ecfg.server_url.rstrip("/")
@@ -684,17 +685,17 @@ class LocalStrmPipeline:
                 "Recursive": "true",
                 "ImageRefreshMode": "Default",
                 "MetadataRefreshMode": "Default",
-                "api_key": ecfg.api_key,
             }
         else:
             url = f"{base}/emby/Library/Refresh"
-            params = {"api_key": ecfg.api_key}
+            params = {}
 
         try:
-            resp = httpx.post(url, params=params, timeout=10.0)
+            logger.info("请求 Emby 刷新：%s", ecfg.library_id or "全部媒体库")
+            resp = httpx.post(url, params=params, headers={"X-Emby-Token": ecfg.api_key}, timeout=10.0, follow_redirects=False)
             ok = 200 <= resp.status_code < 300
             if ok:
-                logger.info("已通知 Emby 刷新媒体库 (%s)", base)
+                logger.info("Emby 已接受刷新请求 (%s, HTTP %d)，不代表扫描已经完成", base, resp.status_code)
             else:
                 logger.warning("通知 Emby 刷新返回 HTTP %d: %s", resp.status_code, resp.text[:200])
             return ok

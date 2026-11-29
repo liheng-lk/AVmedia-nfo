@@ -25,7 +25,9 @@ class TaskProgress:
         with self.lock:
             if event == "phase":
                 if self.phase:
-                    self.stages.append(self._stage())
+                    stage = self._stage()
+                    stage['state'] = 'partial' if self.errors else 'finished'
+                    self.stages.append(stage)
                 self.phase = data.get("phase", "")
                 self.state = "running"
                 self.total = None

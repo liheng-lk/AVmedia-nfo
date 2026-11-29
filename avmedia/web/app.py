@@ -59,6 +59,7 @@ class OrganizeTaskRequest(BaseModel):
 
 class TtdSyncRequest(BaseModel):
     full: bool = False
+    mode: Optional[str] = None
 
 
 class ScrapeTaskRequest(BaseModel):
@@ -150,10 +151,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             try:
                 res = job_fn()
                 def has_errors(value):
-                    return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape")))
+                    return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or value.get("emby_refresh_failed") is True or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape")))
                 failed = has_errors(res)
                 task_state["last_result"] = {"task": task_name, "ok": not failed, "data": res}
-                progress.emit("finish", state="partial" if failed else "finished", detail="存在失败项，请查看详情" if failed else "任务结束")
+                pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False)
+                progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished",
+                              detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.exception("后台任务 [%s] 执行失败", task_name)
@@ -445,33 +448,75 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
         return _run_background(label, _job)
 
+    def _strm_inventory(cfg):
+        root = Path(cfg.scraper.strm_library_dir)
+        if not root.is_dir():
+            return {"path": str(root), "exists": False, "strm": 0, "nfo": 0, "poster": 0}
+        paths = [path for path in root.rglob("*.strm") if path.is_file()]
+        return {"path": str(root), "exists": True, "strm": len(paths),
+                "nfo": sum(path.with_suffix(".nfo").is_file() for path in paths),
+                "poster": sum((path.parent / "poster.jpg").is_file() for path in paths)}
+
+    @app.get("/api/library/inventory", dependencies=[Depends(verify_token)])
+    def library_inventory():
+        return _strm_inventory(get_cfg())
+
+    def _sync_ttd(cfg, mode, cloud=None):
+        progress.emit("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
+        before = _strm_inventory(cfg)
+        if not before["exists"]:
+            raise FileNotFoundError("本地 STRM 挂载目录不存在，请检查 Compose")
+        if mode not in {"organized", "configured"}:
+            raise ValueError("未知 STRM 生成模式")
+        folder_ids = []
+        if mode == "organized":
+            if not cfg.organize.target_root_dir:
+                raise ValueError("未配置网盘整理目标")
+            def resolve(service):
+                root_id = service.resolve_dir_id(cfg.organize.target_root_dir, create_if_missing=False)
+                return [d.file_id for d in service.list_dir(root_id) if d.is_dir and d.name in {"有番号", "无番号"}]
+            if cloud is None:
+                with GuangyaCloudService(cfg.guangya) as service:
+                    folder_ids = resolve(service)
+            else:
+                folder_ids = resolve(cloud)
+            if not folder_ids:
+                raise ValueError("整理目标没有有番号/无番号子目录；请先执行网盘整理，不会自动回退为全盘同步")
+        with TgtoDriveClient(cfg.tgtodrive) as ttd:
+            check = ttd.test_connection()
+            if not check.get("ok"):
+                raise RuntimeError(check.get("message") or "TTD API 验证失败")
+            if check.get("guangya_logged_in") is False:
+                raise RuntimeError("TTD 尚未登录光鸭，无法生成 STRM")
+            result = ttd.trigger_strm_sync(folder_ids=folder_ids or None, wait=bool(folder_ids), progress=progress.emit)
+        after = _strm_inventory(cfg)
+        result["local_before"] = before
+        result["local_after"] = after
+        result["local_delta"] = after["strm"] - before["strm"]
+        if result.get("confirmed") and not after["strm"]:
+            result["triggered"] = False
+            result["message"] = "TTD 报告完成但本地没有 STRM，请检查两个容器的共享挂载"
+            progress.emit("message", detail=result["message"])
+        return result
+
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
     def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
+        mode = req.mode or ("configured" if req.full else "organized")
+        return _run_background("阶段二：TTD 生成 STRM", lambda: _sync_ttd(get_cfg(), mode))
+
+    @app.post("/api/tasks/emby-refresh", dependencies=[Depends(verify_token)])
+    def trigger_emby_refresh() -> Dict[str, Any]:
+        def job():
             cfg = get_cfg()
-            folder_ids: list[str] = []
-            if not req.full and cfg.organize.target_root_dir:
-                try:
-                    with GuangyaCloudService(cfg.guangya) as cloud:
-                        root_id = cloud.resolve_dir_id(
-                            cfg.organize.target_root_dir, create_if_missing=False
-                        )
-                        if root_id:
-                            folder_ids = [
-                                d.file_id for d in cloud.list_dir(root_id) if d.is_dir
-                            ]
-                except Exception as exc:
-                    logger.debug("解析光鸭整理目标目录 ID 跳过，回退 TTD 全局同步: %s", exc)
-
-            with TgtoDriveClient(cfg.tgtodrive) as ttd:
-                return ttd.trigger_strm_sync(
-                    full=req.full,
-                    folder_ids=folder_ids or None,
-                    wait=bool(folder_ids),
-                    progress=progress.emit,
-                )
-
-        return _run_background("阶段二：TgtoDrive STRM 同步", _job)
+            progress.emit("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
+            progress.emit("total", total=1)
+            progress.emit("start", file=cfg.emby.library_id or "全部媒体库")
+            with LocalStrmPipeline(cfg, get_db(cfg)) as pipe:
+                ok = pipe.notify_emby_refresh(force=True)
+            progress.emit("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
+                          action="提交刷新请求", detail="Emby 已接受请求，实际扫描进度请在 Emby 查看" if ok else "Emby API 刷新失败，请查看日志")
+            return {"triggered": ok, "confirmed": False, "message": "刷新请求已提交" if ok else "刷新请求失败"}
+        return _run_background("Emby 媒体库刷新", job)
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
     def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
@@ -489,7 +534,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     resolver = cloud_ctx.get_download_url
 
                 with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
-                    return pipe.run(incremental=req.incremental, progress=progress.emit).to_dict()
+                    result = pipe.run(incremental=req.incremental, progress=progress.emit).to_dict()
+                    result["emby_refresh_failed"] = bool(cfg.emby.enabled and (result["coded_scraped"] + result["uncoded_processed"]) and not result["emby_refreshed"])
+                    return result
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
@@ -514,7 +561,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         except Exception:
                             logger.warning("光鸭直链兜底不可用，将尝试原 STRM 链接")
                 with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
-                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress.emit)
+                    result = pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress.emit)
+                    if cfg.emby.enabled and result["success"]:
+                        result["emby_refreshed"] = pipe.notify_emby_refresh()
+                        result["emby_refresh_failed"] = not result["emby_refreshed"]
+                    return result
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
@@ -543,14 +594,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     if org_rep.dry_run:
                         progress.emit("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
                         return out
-                with TgtoDriveClient(cfg.tgtodrive) as ttd:
-                    out["ttd_sync"] = ttd.trigger_strm_sync(
-                        full=False,
-                        folder_ids=folder_ids or None,
-                        wait=bool(folder_ids),
-                        progress=progress.emit,
-                    )
-                if not out['ttd_sync'].get('confirmed'):
+                if out.get("organize", {}).get("errors"):
+                    progress.emit("message", detail="网盘整理存在失败项，停止后续操作")
+                    return out
+                out["ttd_sync"] = _sync_ttd(cfg, "organized", cloud)
+                if not out['ttd_sync'].get('confirmed') or not out['ttd_sync'].get('triggered'):
                     progress.emit('message', detail='TTD 未确认同步完成，暂停后续刮削；请在 TTD 确认后手动启动刮削')
                     out['scrape'] = {'skipped': True, 'reason': 'TTD 未确认完成'}
                     return out
@@ -559,6 +607,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         cfg, db, guangya_url_resolver=cloud.get_download_url
                     ) as pipe:
                         out["scrape"] = pipe.run(progress=progress.emit).to_dict()
+                        sr = out["scrape"]
+                        sr["emby_refresh_failed"] = bool(cfg.emby.enabled and (sr["coded_scraped"] + sr["uncoded_processed"]) and not sr["emby_refreshed"])
             return out
 
         return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)

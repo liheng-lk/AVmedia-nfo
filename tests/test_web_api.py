@@ -260,3 +260,51 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     assert data["progress"]["active"] == []
     assert any(item.get("file") == str(source) for item in data["progress"]["items"])
     assert source.with_suffix(".nfo").exists()
+
+
+def test_ttd_organized_sync_does_not_fallback_and_emby_refresh(tmp_path, monkeypatch):
+    import time
+    import httpx
+    import avmedia.web.app as web
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    cfg.scraper.strm_library_dir = str(tmp_path / "media")
+    Path(cfg.scraper.strm_library_dir).mkdir()
+    cfg.emby.api_key = "emby-test"
+    cfg.emby.library_id = "42"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    calls = []
+    class Cloud:
+        def __init__(self, config): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def resolve_dir_id(self, path, **kwargs): return "123456"
+        def list_dir(self, parent): return []
+    class TTD:
+        def __init__(self, config): calls.append("ttd")
+    monkeypatch.setattr(web, "GuangyaCloudService", Cloud)
+    monkeypatch.setattr(web, "TgtoDriveClient", TTD)
+    def fake_post(url, **kwargs):
+        calls.append(url)
+        assert kwargs["headers"]["X-Emby-Token"] == "emby-test"
+        return httpx.Response(204)
+    monkeypatch.setattr(web.httpx, "post", fake_post)
+    client = TestClient(create_web_app(path))
+    headers = {"X-Access-Token":"test-token"}
+    def wait():
+        for _ in range(100):
+            data = client.get("/api/tasks/progress", headers=headers).json()
+            if not data["task"]["running"]:
+                return data
+            time.sleep(.05)
+        raise AssertionError("task did not finish")
+    assert client.post("/api/tasks/ttd-sync", headers=headers, json={"mode":"organized"}).status_code == 200
+    assert not wait()["task"]["last_result"]["ok"]
+    assert calls == []
+    assert client.post("/api/tasks/emby-refresh", headers=headers, json={}).status_code == 200
+    result = wait()
+    assert result["task"]["last_result"]["ok"]
+    assert result["progress"]["state"] == "submitted"
+    assert calls == ["http://127.0.0.1:8096/emby/Items/42/Refresh"]
