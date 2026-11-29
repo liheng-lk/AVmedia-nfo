@@ -14,6 +14,7 @@ from PIL import Image
 
 from avmedia.config import ScraperConfig
 from avmedia.scraper.models import ActorInfo
+from avmedia.scraper.blur_hook import apply_poster_blur_if_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,10 @@ class ArtworkManager:
                     poster_img = fanart_img
                 poster_img.save(poster_path, format="JPEG", quality=92)
                 saved["poster"] = str(poster_path)
+
+            # Apply optional poster blur after saving
+            if saved.get("poster"):
+                apply_poster_blur_if_enabled(saved["poster"], self.config)
 
         if self.config.download_actor_avatars and actors:
             actors_dir = folder / ".actors"
