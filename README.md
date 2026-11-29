@@ -83,22 +83,29 @@ docker compose up -d --build
 
 ---
 
-## 四阶段完整工作流指南
+## Docker Hub 发布指南
 
-（详见上方原 README 内容，保持完整。）
-
----
-
-## Docker Hub 发布
-
-建议镜像名：`lihenglk/avmedia-nfo`
+**建议镜像名**：`lihenglk/avmedia-nfo`
 
 ```bash
+# 1. 登录 Docker Hub
+docker login
+
+# 2. 构建镜像
 docker build -t lihenglk/avmedia-nfo:latest .
+
+# 3. 推送到 Docker Hub
 docker push lihenglk/avmedia-nfo:latest
+
+# 4. （可选）打 tag 版本
+docker tag lihenglk/avmedia-nfo:latest lihenglk/avmedia-nfo:0.1.0
+docker push lihenglk/avmedia-nfo:0.1.0
 ```
 
-使用时可将 `docker-compose.yml` 中的 `build:` 改为 `image: lihenglk/avmedia-nfo:latest`。
+使用时可将 `docker-compose.yml` 中的 `build:` 改为：
+```yaml
+image: lihenglk/avmedia-nfo:latest
+```
 
 ---
 
@@ -108,3 +115,11 @@ docker push lihenglk/avmedia-nfo:latest
 pip install -e ".[dev]"
 pytest -v
 ```
+
+---
+
+## 注意事项
+
+- 刮削并发度可在 `config.yaml` 的 `scraper.max_workers` 中调整（建议 3-6）。
+- 首次运行建议先开启 `organize.dry_run: true` 预览整理计划。
+- 无番号视频可通过 Web 控制台「待人工完善」工作台进行识图与转正。
