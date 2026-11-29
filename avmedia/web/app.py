@@ -277,10 +277,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         try:
             # Do not retain the previous account profile when importing new credentials.
             auth.creds.nickname = auth.creds.user_id = auth.creds.phone = ""
-            if req.access_token.strip():
-                auth.creds.access_token = req.access_token.strip().removeprefix("Bearer ").strip()
-            if req.refresh_token.strip():
-                auth.creds.refresh_token = req.refresh_token.strip()
+            auth.creds.access_token = req.access_token.strip().removeprefix("Bearer ").strip()
+            auth.creds.refresh_token = req.refresh_token.strip()
+            auth.creds.expires_at = 0.0
             if auth.creds.refresh_token and not auth.creds.access_token:
                 auth.refresh_access_token()
             else:
@@ -303,6 +302,16 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         try:
             validated = AppConfig.model_validate(payload)
             validated.ui_managed_settings = True
+            for label, url in (("TTD", validated.tgtodrive.base_url), ("Emby", validated.emby.server_url)):
+                parts = urlsplit(url)
+                if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+                    raise ValueError(f"{label} 地址必须是有效的 HTTP/HTTPS 服务地址")
+            source_dirs = {source.strip().rstrip("/") for source in validated.organize.source_dirs}
+            target = validated.organize.target_root_dir.strip().rstrip("/")
+            if target in source_dirs:
+                raise ValueError("源目录与整理目标不能相同")
+            if not Path(validated.scraper.strm_library_dir).is_absolute():
+                raise ValueError("STRM 目录必须为容器内绝对路径")
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
         # The local STRM library and TTD output must be the same mounted directory.

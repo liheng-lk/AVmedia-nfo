@@ -1,0 +1,122 @@
+"""Browser integration: actual console and FastAPI, mocked external providers."""
+import socket
+import threading
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import uvicorn
+
+from avmedia.config import AppConfig, save_config, load_config
+from avmedia.guangya.auth import GuangyaAuthenticator
+from avmedia.web.app import create_web_app
+
+
+def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
+    playwright = pytest.importorskip("playwright.sync_api")
+    import avmedia.web.app as web
+
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "STRM子目录").mkdir()
+    cfg = AppConfig()
+    cfg.schedule.web_password = "browser-test-password"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    cfg.guangya.auth_file = str(tmp_path / "auth.json")
+    cfg.guangya.access_token = "fake"
+    cfg.scraper.strm_library_dir = str(media)
+    cfg.tgtodrive.strm_output_dir = str(media)
+    cfg.organize.source_dirs = []
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+
+    class FakeCloud:
+        auth = SimpleNamespace(creds=SimpleNamespace(is_configured=True))
+        def __init__(self, config): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def list_dir(self, parent_id):
+            return {
+                "": [SimpleNamespace(file_id="123456",name="待整理",is_dir=True),
+                     SimpleNamespace(file_id="123458",name="整理库",is_dir=True)],
+                "123456": [SimpleNamespace(file_id="123457",name="子目录",is_dir=True)],
+            }.get(parent_id, [])
+
+    class FakeTTD:
+        def __init__(self, config): self.config = config
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def check_health(self): return {"reachable":True}
+        def test_connection(self):
+            assert self.config.base_url == "http://ttd.test:12366"
+            return {"ok":True,"message":"TTD API 验证成功"}
+
+    monkeypatch.setattr(web, "GuangyaCloudService", FakeCloud)
+    monkeypatch.setattr(web, "TgtoDriveClient", FakeTTD)
+    monkeypatch.setattr(GuangyaAuthenticator, "get_user_info", lambda self: {"data":{"nickname":"浏览器测试昵称","userId":"123"}})
+    def fake_emby_get(url, **kwargs):
+        assert url == "http://emby.test:8096/emby/Library/VirtualFolders"
+        assert kwargs["headers"]["X-Emby-Token"] == "emby-test"
+        return httpx.Response(200,json=[{"ItemId":"42","Name":"测试库"}])
+    monkeypatch.setattr(web.httpx, "get", fake_emby_get)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_web_app(cfg_path), log_level="error"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert server.started
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(viewport={"width":390,"height":844})
+                page.goto(f"http://127.0.0.1:{port}/login")
+                page.locator('input[name="username"]').fill("admin")
+                page.locator('input[name="password"]').fill("browser-test-password")
+                page.locator('form').evaluate("(form) => form.requestSubmit()")
+                page.wait_for_url(f"http://127.0.0.1:{port}/")
+                page.locator('[data-page="auth"]').click()
+                playwright.expect(page.locator("#gyProfile")).to_contain_text("浏览器测试昵称")
+                page.locator('[data-page="config"]').click()
+                playwright.expect(page.locator("#cfgTtdUrl")).not_to_have_value("")
+                page.get_by_role("button",name="选择 / 添加源目录").click()
+                page.locator("#pickerList").get_by_text("待整理").click()
+                page.locator("#pickerList").get_by_text("子目录").click()
+                page.locator("#pickerSelect").click()
+                playwright.expect(page.locator("#cfgSources")).to_have_value("/待整理/子目录")
+                page.get_by_role("button",name="选择整理目录").click()
+                page.locator("#pickerList").get_by_text("整理库").click()
+                page.locator("#pickerSelect").click()
+                page.get_by_role("button",name="选择 STRM 目录").click()
+                page.locator("#pickerList").get_by_text(str(media),exact=False).click()
+                page.locator("#pickerList").get_by_text("STRM子目录").click()
+                page.locator("#pickerSelect").click()
+                page.locator("#cfgTtdUrl").fill("http://ttd.test:12366")
+                page.locator("#cfgEmbyUrl").fill("http://emby.test:8096")
+                page.locator("#cfgEmbyKey").fill("emby-test")
+                page.get_by_role("button",name="保存并测试 TTD").click()
+                playwright.expect(page.locator("#configResult")).to_contain_text("TTD API 验证成功")
+                page.get_by_role("button",name="保存并测试 / 获取媒体库").click()
+                playwright.expect(page.locator("#embyLibraries option")).to_have_attribute("value","42")
+                page.locator("#cfgEmbyLibrary").fill("42")
+                page.get_by_role("button",name="保存配置",exact=True).click()
+                playwright.expect(page.locator("#configResult")).to_have_text("配置已保存")
+                page.reload()
+                page.locator('[data-page="config"]').click()
+                playwright.expect(page.locator("#cfgEmbyLibrary")).to_have_value("42")
+                playwright.expect(page.locator("#cfgTarget")).to_have_value("/整理库")
+                playwright.expect(page.locator("#cfgStrm")).to_have_value(str(media / "STRM子目录"))
+                saved = load_config(cfg_path)
+                assert saved.organize.source_dirs == ["/待整理/子目录"]
+                assert saved.tgtodrive.strm_output_dir == str(media / "STRM子目录")
+            finally:
+                browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        sock.close()

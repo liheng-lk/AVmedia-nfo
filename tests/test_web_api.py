@@ -187,3 +187,48 @@ def test_profile_nested_fields_and_emby_test(tmp_path, monkeypatch):
     assert client.get("/api/auth/profile", headers=headers).json()["nickname"] == "测试昵称"
     assert client.post("/api/connections/test/emby", headers=headers).json()["libraries"] == [{"id":"11","name":"媒体库"}]
     assert client.post("/api/connections/test/emby").status_code == 401
+
+
+def test_ttd_connection_checks_real_http_response_without_minting_token():
+    import httpx
+    from avmedia.config import TgtoDriveConfig
+    from avmedia.ttd.client import TgtoDriveClient
+    paths = []
+    def handler(request):
+        paths.append(request.url.path)
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer fake-token"
+        return httpx.Response(200, json={"success": True, "status": {"has_access_token": True}})
+    config = TgtoDriveConfig(openapi_token="fake-token")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        with TgtoDriveClient(config, http_client=http) as ttd:
+            result = ttd.test_connection()
+            assert result["ok"] and result["guangya_logged_in"]
+    assert paths == ["/api/guangya/token/status"]
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(401, json={"success":False}))) as http:
+        with TgtoDriveClient(config, http_client=http) as ttd:
+            assert not ttd.test_connection()["ok"]
+
+
+def test_qr_poll_reuses_device_identity(tmp_path, monkeypatch):
+    from avmedia.guangya.auth import GuangyaAuthenticator
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.guangya.auth_file = str(tmp_path / "auth.json")
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    seen = []
+    def start(self):
+        seen.append(self.creds.device_id)
+        return {"device_code":"qr-test","qr_image_data_url":"data:image/png;base64,","verification_uri_complete":"https://example.org","expires_in":300,"interval":3}
+    def poll(self, code):
+        assert code == "qr-test"
+        assert self.creds.device_id == seen[0]
+        return {"status":"authorized","nickname":"测试账号"}
+    monkeypatch.setattr(GuangyaAuthenticator, "qrcode_start", start)
+    monkeypatch.setattr(GuangyaAuthenticator, "qrcode_poll", poll)
+    client = TestClient(create_web_app(path))
+    headers = {"X-Access-Token":"test-token"}
+    assert client.post("/api/auth/qrcode/start", headers=headers).status_code == 200
+    assert client.post("/api/auth/qrcode/poll", headers=headers, json={"device_code":"qr-test"}).json()["nickname"] == "测试账号"
+    assert client.post("/api/auth/qrcode/poll", headers=headers, json={"device_code":"qr-test"}).json()["status"] == "expired"

@@ -398,6 +398,7 @@ class GuangyaAuthenticator:
         signin_data = signin_resp.json()
         if signin_resp.status_code >= 400 or signin_data.get("error"):
             raise GuangyaAuthError(f"短信登录提交失败: {signin_data}")
+        self.creds.nickname = self.creds.user_id = self.creds.phone = self.creds.refresh_token = ""
         return self._apply_token_response(signin_data, phone=phone)
 
     def login_sms_interactive(
@@ -485,6 +486,7 @@ class GuangyaAuthenticator:
         if err in {"expired_token", "access_denied"}:
             return {"status": "expired", "detail": str(data.get("error_description") or err)}
         if data.get("access_token"):
+            self.creds.nickname = self.creds.user_id = self.creds.phone = self.creds.refresh_token = ""
             creds = self._apply_token_response(data)
             return {
                 "status": "authorized",

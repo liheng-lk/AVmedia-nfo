@@ -767,12 +767,13 @@
       const request = ++pickerRequest;
       const here = pickerStack[pickerStack.length-1];
       el('pickerPath').textContent = pickerStack.map(x=>x.name).join(' / ');
-      el('pickerSelect').disabled = !here.id;
+      el('pickerSelect').disabled = true;
       el('pickerError').textContent = '正在读取…'; el('pickerList').replaceChildren();
       try {
         const url = pickerMode === 'strm' ? '/api/directories/local?path=' : '/api/directories/cloud?parent_id=';
         const data = await api(url + encodeURIComponent(here.id));
         if (request !== pickerRequest) return;
+        el('pickerSelect').disabled = !here.id;
         el('pickerError').textContent = data.directories.length ? '' : '没有子目录，可选择当前目录';
         for (const dir of data.directories) {
           const btn = document.createElement('button'); btn.className='btn secondary'; btn.style.cssText='display:block;width:100%;text-align:left;margin:6px 0';
