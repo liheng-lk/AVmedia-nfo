@@ -245,6 +245,8 @@ class GuangyaCloudService:
                         self._dir_cache[(parent_id, entry.name)] = entry.file_id
                     new_count += 1
 
+            if strict and raw_items and new_count == 0:
+                raise RuntimeError('目录分页重复，无法确认完整性')
             if len(raw_items) < page_size or new_count == 0:
                 break
             page += 1

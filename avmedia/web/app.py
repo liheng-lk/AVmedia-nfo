@@ -84,6 +84,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     next_due = {}
     scheduler_status = {}
     progress = TaskProgress()
+    workspace_history = {}
     qr_sessions: Dict[str, tuple[str, float]] = {}
     qr_lock = Lock()
     task_state: Dict[str, Any] = {
@@ -146,6 +147,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             )
         task_state["running"] = True
         task_state["current_task"] = task_name
+        workspace = ("organize" if task_name.startswith("阶段一") else "strm" if task_name.startswith("阶段二") else "emby" if task_name.startswith("Emby") else "dashboard" if task_name.startswith("全流程") else "scrape")
+        task_state["workspace"] = workspace
         task_state["last_result"] = None
         progress.reset()
         progress.emit("phase", phase="准备任务", detail=task_name)
@@ -169,6 +172,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             finally:
                 task_state["running"] = False
                 task_state["current_task"] = ""
+                workspace_history[workspace] = {"task": dict(task_state), "progress": progress.snapshot()}
                 task_lock.release()
 
         Thread(target=_worker, daemon=True).start()
@@ -601,7 +605,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cloud_ctx = None
             try:
                 resolver = None
-                if mode in {"poster", "uncoded"} and cfg.scraper.guangya_direct_url_fallback:
+                if mode == "uncoded" or (mode == "poster" and cfg.scraper.guangya_direct_url_fallback):
                     auth = GuangyaAuthenticator(cfg.guangya)
                     has_creds = auth.creds.is_configured
                     auth.close()
@@ -726,8 +730,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return {"logs": RING_LOG_HANDLER.get_entries(limit=min(500, max(10, limit)))}
 
     @app.get("/api/tasks/progress", dependencies=[Depends(verify_token)])
-    def task_progress() -> Dict[str, Any]:
-        return {"task": dict(task_state), "progress": progress.snapshot()}
+    def task_progress(workspace: str = "") -> Dict[str, Any]:
+        selected = {"task": dict(task_state), "progress": progress.snapshot()}
+        if workspace in {"organize","strm","scrape","emby"} and task_state.get("workspace") != workspace:
+            selected = workspace_history.get(workspace) or {"task":{"running":False,"current_task":"","last_result":None},"progress":TaskProgress().snapshot()}
+        return {**selected, "busy": bool(task_state["running"]), "active_task": task_state["current_task"]}
 
     def scheduler_tick(now=None):
         now = time.monotonic() if now is None else now
@@ -748,6 +755,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 try:
                     run()
                     next_due[name] = now + interval * 60
+                    scheduler_status[name]["next_in_seconds"] = interval * 60
                 except HTTPException as exc:
                     if exc.status_code != 409:
                         logger.warning("自动任务启动失败：%s", name)

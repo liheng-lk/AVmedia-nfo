@@ -167,7 +167,9 @@ class CloudOrganizer:
         for src_spec, src_id in source_roots:
             logger.info("开始扫描光鸭目录 '%s' (dir_id=%s, dry_run=%s)...", src_spec, src_id, is_dry)
             def remember_dir(item, rel):
-                discovered_dirs[item.file_id] = (item.parent_id, item.name, rel.count("/"))
+                old = discovered_dirs.get(item.file_id)
+                if old is None or old[2] < rel.count('/'):
+                    discovered_dirs[item.file_id] = (item.parent_id, item.name, rel.count('/'))
             for rel_dir, entry in self.cloud.walk_files(src_id, skip_dir_ids=skip_ids, on_dir=remember_dir):
                 if not self.is_video_file(entry.name) or entry.file_id in seen_files:
                     continue
