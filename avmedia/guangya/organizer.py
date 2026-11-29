@@ -297,16 +297,9 @@ class CloudOrganizer:
                 stem=clean_stem,
             ).strip("/")
             folder_name = target_rel_dir.rsplit("/", 1)[-1] if target_rel_dir else f"未知-{today_str}-{seq:03d}"
-            new_name = (
-                self.config.uncoded_filename_template.format(
-                    ext=parsed.ext,
-                    stem=clean_stem,
-                    date=today_str,
-                    seq=seq,
-                )
-                if self.config.enable_rename
-                else entry.name
-            )
+            # Uncoded media keeps the exact original basename and extension.
+            # Ignore legacy uncoded_filename_template values (including video.{ext}).
+            new_name = entry.name
             action_kind = "organize_uncoded"
 
         effective_dir_key = target_rel_dir if self.config.organize_folders else rel_dir
@@ -334,9 +327,11 @@ class CloudOrganizer:
                         if not existing.is_dir and existing.file_id != entry.file_id:
                             taken_set.add(existing.name.lower())
 
-            if self.config.enable_rename:
+            if parsed.is_coded and self.config.enable_rename:
                 new_name = self._dedupe_version_name(new_name, taken_set)
             else:
+                if not parsed.is_coded and new_name.lower() in taken_set:
+                    raise FileExistsError(f"无番号文件同名冲突，保留原名并跳过移动: {new_name}")
                 taken_set.add(new_name.lower())
 
             logger.info(

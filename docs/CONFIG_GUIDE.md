@@ -128,3 +128,7 @@ scraper:
 - **无法登录**：检查 `web_username` / `web_password` 是否正确。
 - **模糊未生效**：确认 `enable_poster_blur: true` 且 Pillow 已安装。
 - **首次整理**：建议先设 `organize.dry_run: true` 预览。
+
+### 无番号视频命名
+
+无番号视频仅归档，不改变原始文件名（包括大小写和视频扩展名）。本地 STRM 与 NFO 使用同一原始主文件名。旧版配置中的 `uncoded_filename_template` 不再生效，无需修改旧配置即可升级。已经被旧版重命名为 `video` 的历史文件不会自动恢复，避免误改或覆盖现有媒体库。

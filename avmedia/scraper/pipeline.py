@@ -256,19 +256,25 @@ class LocalStrmPipeline:
         if len(rel_parts) >= 3 and rel_parts[0] == uncoded_top:
             return strm_file
 
-        # Preserve original stem in manifest before standardizing to 未知-YYYYMMDD-NNN/video.strm
-        orig_stem = strm_file.stem
-        seq = self.db.next_unknown_seq(today_str)
-        folder_name = f"未知-{today_str}-{seq:03d}"
-        dest_dir = lib_root / uncoded_top / folder_name
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = dest_dir / "video.strm"
+        # Archive only; retain the exact STRM filename. Allocate an unused
+        # directory even if the database was reset or files are processed concurrently.
+        while True:
+            seq = self.db.next_unknown_seq(today_str)
+            folder_name = f"未知-{today_str}-{seq:03d}"
+            dest_dir = lib_root / uncoded_top / folder_name
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                continue
+        dest_path = dest_dir / strm_file.name
 
-        if orig_stem.lower() not in {"video", "unknown"} and not re.match(r"^未知-\d{8}-\d+$", orig_stem):
+        # Do not overwrite the cloud manifest's original filename.
+        if not file_id or self.db.lookup_manifest(file_id=file_id) is None:
             self.db.save_manifest_entry(
                 file_id=file_id or f"local:{folder_name}",
                 original_name=strm_file.name,
-                new_name="video.strm",
+                new_name=strm_file.name,
                 folder_name=folder_name,
                 target_rel_dir=f"{uncoded_top}/{folder_name}",
             )
@@ -524,7 +530,7 @@ class LocalStrmPipeline:
     def promote_unknown_to_coded(self, strm_path: str | Path, manual_code: str) -> ScrapeItemResult:
         """Manually assign an AV code (e.g. discovered via whos.tv / SauceNAO) to an uncoded STRM.
 
-        Moves `无番号/未知-xxx/video.strm` -> `有番号/{CODE}/{CODE}.strm`, cleans old files,
+        Moves `无番号/未知-xxx/<original>.strm` -> `有番号/{CODE}/{CODE}.strm`, cleans old files,
         scrapes full metadata + cover, and marks the pending record resolved.
         """
         src_strm = Path(strm_path)
@@ -559,7 +565,7 @@ class LocalStrmPipeline:
         shutil.move(str(src_strm), str(dest_strm))
 
         # Remove old uncoded NFO/poster and clean up old folder
-        for leftover in (old_folder / "video.nfo", old_folder / "movie.nfo", old_folder / "poster.jpg", old_folder / "fanart.jpg"):
+        for leftover in (src_strm.with_suffix(".nfo"), old_folder / "movie.nfo", old_folder / "poster.jpg", old_folder / "fanart.jpg"):
             if leftover.exists() and leftover.parent != dest_dir:
                 leftover.unlink()
         self._cleanup_empty_dir(old_folder, stop_at=lib_root)

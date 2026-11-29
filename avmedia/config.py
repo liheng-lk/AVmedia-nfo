@@ -105,8 +105,8 @@ class CloudOrganizeConfig(BaseModel):
         description="无番号视频的相对归档目录模板（相对于 target_root_dir）。支持: {date}, {seq}, {stem}",
     )
     uncoded_filename_template: str = Field(
-        default="video.{ext}",
-        description="无番号视频重命名模板。默认 'video.{ext}' 以匹配标准结构，也可设为 '{stem}.{ext}' 保留原名",
+        default="{original_name}",
+        description="旧版兼容字段，不再参与重命名；无番号视频始终保留完整原文件名",
     )
     maker_prefix_map: Dict[str, str] = Field(
         default_factory=lambda: {

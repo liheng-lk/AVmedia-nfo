@@ -58,7 +58,7 @@ organize:
   organize_folders: true
   coded_dir_template: "有番号/{code}"                 # 也可改为 "有番号/{maker}/{code}" 或 "有番号/{actor}/{code}"
   uncoded_dir_template: "无番号/未知-{date}-{seq:03d}"
-  uncoded_filename_template: "video.{ext}"
+  # 无番号视频始终保留原文件名（包括扩展名），无需设置重命名模板。
   maker_prefix_map:
     SSIS: "S1"
     SONE: "S1"

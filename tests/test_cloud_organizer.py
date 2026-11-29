@@ -57,7 +57,7 @@ class FakeGuangyaSDK:
                 "fileId": "104",
                 "fileName": "周末自拍无编号高清.mp4",
                 "parentId": "100",
-                "fileSize": 600 * 1024 * 1024,  # 600 MB -> 无番号/未知-YYYYMMDD-001/video.mp4
+                "fileSize": 600 * 1024 * 1024,  # 600 MB -> 无番号/未知-YYYYMMDD-001/原文件名.mp4
                 "resType": 1,
                 "fileType": 2,
             },
@@ -180,7 +180,7 @@ def test_cloud_organizer_executes_cleanly_without_nfo_on_cloud(tmp_path: Path) -
     # Check standardized filenames on Cloud
     assert sdk.nodes["102"]["fileName"] == "SSIS-123.mp4"
     assert sdk.nodes["103"]["fileName"] == "FC2-7654321.mkv"
-    assert sdk.nodes["104"]["fileName"] == "video.mp4"
+    assert sdk.nodes["104"]["fileName"] == "周末自拍无编号高清.mp4"
 
     # Verify NO .nfo or .jpg exists anywhere on Cloud
     for node in sdk.nodes.values():
@@ -197,3 +197,21 @@ def test_cloud_organizer_executes_cleanly_without_nfo_on_cloud(tmp_path: Path) -
     assert m_uncoded is not None
     assert m_uncoded["original_name"] == "周末自拍无编号高清.mp4"
     assert m_uncoded["folder_name"].startswith("未知-")
+    assert m_uncoded["new_name"] == "周末自拍无编号高清.mp4"
+
+
+def test_uncoded_keeps_exact_name_with_legacy_template(tmp_path: Path) -> None:
+    sdk = FakeGuangyaSDK()
+    sdk.nodes["104"]["fileName"] = "周末 旅行 [高清].MP4"
+    cloud = _make_service(tmp_path, sdk)
+    db = StateDatabase(tmp_path / "state.db")
+    cfg = CloudOrganizeConfig(
+        dry_run=False, source_dirs=["/待整理"], target_root_dir="/AV整理库",
+        uncoded_filename_template="video.{ext}", min_video_size_mb=100.0,
+    )
+    report = CloudOrganizer(cfg, cloud, db).run()
+    assert report.errors == 0
+    assert report.organized_uncoded == 1
+    assert sdk.nodes["104"]["fileName"] == "周末 旅行 [高清].MP4"
+    assert db.lookup_manifest(file_id="104")["new_name"] == "周末 旅行 [高清].MP4"
+
