@@ -194,6 +194,10 @@ class ScraperConfig(BaseModel):
     coded_subdir: str = Field(default="有番号", description="有番号本地子目录名")
     uncoded_subdir: str = Field(default="无番号", description="无番号本地子目录名")
     incremental: bool = Field(default=True, description="默认增量刮削（跳过已有完整 NFO+海报且未变更的 STRM）")
+    max_workers: int = Field(
+        default=4, ge=1, le=16,
+        description="刮削并发度（ThreadPoolExecutor 线程数）。建议 3-6，过高可能触发刮削站点限流或网盘风控"
+    )
 
     # 刮削源配置
     providers: List[Literal["javbus", "javdb", "fc2", "airav", "metatube"]] = Field(
