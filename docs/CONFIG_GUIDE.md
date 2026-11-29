@@ -12,6 +12,8 @@
 cp config/config.example.yaml config/config.yaml
 ```
 
+Docker 部署也可以在项目目录的 `.env` 中设置 `AVMEDIA_WEB_PASSWORD`。Compose 已将该变量传入容器。
+
 ### 1.2 设置单用户登录（管理员模式）
 
 编辑 `config/config.yaml`：
@@ -23,7 +25,8 @@ schedule:
   web_port: 8090
 ```
 
-- 密码留空则免密访问（不建议）。
+- 必须设置管理员密码。密码留空时，管理 API 会拒绝访问（HTTP 503），不会以免密方式开放。
+- 登录后由 HttpOnly Session Cookie 保护 Web 管理接口；原有 `web_access_token` 仍可用于脚本/API 调用。
 - 也可通过环境变量设置：
   - `AVMEDIA_WEB_USER=admin`
   - `AVMEDIA_WEB_PASSWORD=your_password`
