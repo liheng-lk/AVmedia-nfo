@@ -57,31 +57,61 @@ AVmedia-nfo 是一套面向个人媒体库的自动化解决方案，专为「�
 
 ---
 
-## 快速开始（Docker Compose 一键部署）
+## 快速开始（Docker Compose）
 
-### 1. 准备配置与环境变量
+两种部署均使用 Docker Hub 已发布镜像 `liheng6668/avmedia-nfo:latest`，无需下载源码或本地构建。下载对应 Compose 文件与 [.env.example](.env.example)，保存到同一目录，将 .env.example 复制为 .env 并修改。
+
+| 部署方式 | Compose 文件 | 服务 |
+| --- | --- | --- |
+| 独立版（已有 TTD / Emby 推荐） | [docker-compose.standalone.yml](docker-compose.standalone.yml) | AVmedia-nfo |
+| 完整版（全新部署） | [docker-compose.yml](docker-compose.yml) | AVmedia-nfo + TgtoDrive + Emby |
+
+### 1. 独立版
+
+```bash
+cp .env.example .env
+mkdir -p config data logs
+```
+
+编辑 .env，必须设置首次登录密码 AVMEDIA_WEB_PASSWORD，并按现有环境填写：
+
+- MEDIA_ADULT_DIR：现有 TTD 的 /app/strm 对应宿主机媒体目录，必须是 Emby 正在读取的同一份媒体数据。
+- TTD_DB_DIR：现有 TTD 的 /app/db 对应宿主机真实目录，不要指向一个新建的空目录。
+- TTD_URL、TTD_WEB_USER、TTD_WEB_PASSWORD：现有 TTD 的服务地址和凭据；也可在 config.yaml 设置 OpenAPI token。
+- EMBY_URL、EMBY_API_KEY：现有 Emby 的地址和 API Key（Emby 联动可选，需在配置中启用）。
+
+```bash
+docker compose -f docker-compose.standalone.yml config --quiet
+docker compose -f docker-compose.standalone.yml pull
+docker compose -f docker-compose.standalone.yml up -d
+```
+
+此版本不会创建、重启或删除现有 TTD / Emby 容器。使用 host 网络，127.0.0.1 指 NAS 本机；其他主机上的服务填写其可达地址。
+
+### 2. 完整版
 
 ```bash
 cp .env.example .env
 mkdir -p config data logs media/adult tgtodrive/db emby/config
-cp config/config.example.yaml config/config.yaml
 ```
 
-按需编辑 `.env` 中的配置。**必须设置 `AVMEDIA_WEB_PASSWORD` 为独立强密码**（AVmedia-nfo 管理后台密码）；`TTD_WEB_PASSWORD` 是 TgtoDrive 自身的管理密码，两者不要混用。未设置 AVmedia 管理密码时，管理 API 会被锁定。
-
-### 2. 启动全套容器
+编辑 .env，设置独立强密码 AVMEDIA_WEB_PASSWORD 和 TTD_WEB_PASSWORD。TTD_WEB_PASSWORD 不可为空。按需修改数据目录。若已有同名容器或端口冲突，请改用独立版。
 
 ```bash
+docker compose config --quiet
+docker compose pull
 docker compose up -d
 ```
 
-启动后各服务默认端口（`network_mode: host`）：
+完整部署使用 host 网络，TTD 和 Emby 共用同一个宿主机媒体目录；TTD_PORT / EMBY_PORT 仅指定 AVmedia-nfo 的连接端口，不会修改第三方容器的监听端口。各服务默认访问地址：
 
-| 服务 | 默认访问地址 | 用途 |
-| --- | --- | --- |
-| **AVmedia-nfo 控制台** | `http://<NAS_IP>:8090` | 光鸭扫码/短信登录、参数配置、任务运行、无编码待完善工作台 |
-| **TgtoDrive (TTD)** | `http://<NAS_IP>:12366` | 光鸭云盘 STRM 全量/增量生成与 Emby 302 直链反代 |
-| **Emby Server** | `http://<NAS_IP>:8096` | 最终海报墙展示与播放 |
+| 服务 | 默认访问地址 |
+| --- | --- |
+| AVmedia-nfo 控制台 | http://NAS_IP:8090 |
+| TgtoDrive | http://NAS_IP:12366 |
+| Emby | http://NAS_IP:8096 |
+
+两种版本的 AVmedia-nfo 配置、数据、日志均持久化。首次启动可自动生成 config/config.yaml；也可提前复制 config/config.example.yaml 作为模板。首次整理前务必启用 organize.dry_run: true 并核对网盘路径。Emby 媒体库需自行添加 /media/adult，联动需自行设置 API Key、库 ID 并启用。
 
 ---
 
@@ -99,20 +129,23 @@ docker compose up -d
 
 ## Docker 镜像发布与更新
 
-默认镜像：`ghcr.io/liheng-lk/avmedia-nfo:latest`。
+默认镜像：`liheng6668/avmedia-nfo:latest`，GHCR 备用镜像：`ghcr.io/liheng-lk/avmedia-nfo:latest`（可通过 AVMEDIA_IMAGE 切换）。
 
 ```bash
-# 首次部署或更新前拉取已发布镜像
-docker compose pull avmedia-manager
-docker compose up -d --no-build avmedia-manager
+# 独立版仅更新 AVmedia-nfo
+docker compose -f docker-compose.standalone.yml pull avmedia-manager
+docker compose -f docker-compose.standalone.yml up -d avmedia-manager
 
-# 本地开发构建
-docker compose up -d --build
+# 完整版仅更新 AVmedia-nfo，不重建 TTD / Emby
+docker compose pull avmedia-manager
+docker compose up -d avmedia-manager
+
+# 本地开发（需源码）
+docker build -t avmedia-nfo:local .
+AVMEDIA_IMAGE=avmedia-nfo:local docker compose -f docker-compose.standalone.yml up -d
 ```
 
-GitHub Actions 会在 `main` 分支更新后运行完整测试；测试通过后构建并发布 `linux/amd64` 与 `linux/arm64` 镜像。推送 `v*` 标签时会同时发布版本标签，镜像还会带有提交 SHA 标签，便于精确回滚。
-
-默认发布到 GHCR。首次发布后，请在 GitHub 仓库的 Packages 中将镜像可见性设为 Public，NAS 才能免登录拉取。若希望同步发布到 Docker Hub，在仓库 Secrets 中添加 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`。
+GitHub Actions 在 main 更新后执行测试，通过后构建 linux/amd64 和 linux/arm64 并同时发布 Docker Hub 与 GHCR。推送 v* 标签时发布版本标签。仓库维护者需设置 DOCKERHUB_USERNAME 和具备读写权限的 DOCKERHUB_TOKEN；普通部署用户无需设置这些 Secrets。公开镜像可直接拉取。
 
 ## 本地开发与测试
 

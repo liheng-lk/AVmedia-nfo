@@ -8,10 +8,7 @@
 
 services:
   avmedia-manager:
-    image: ${AVMEDIA_IMAGE:-ghcr.io/liheng-lk/avmedia-nfo:latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ${AVMEDIA_IMAGE:-liheng6668/avmedia-nfo:latest}
     container_name: avmedia-manager
     network_mode: host
     environment:
@@ -22,7 +19,7 @@ services:
       - AVMEDIA_STRM_DIR=/media/adult
       - AVMEDIA_TTD_URL=http://127.0.0.1:${TTD_PORT:-12366}
       - AVMEDIA_TTD_USER=${TTD_WEB_USER:-admin}
-      - AVMEDIA_TTD_PASSWORD=${TTD_WEB_PASSWORD:-ChangeMe_StrongPass_123}
+      - AVMEDIA_TTD_PASSWORD=${TTD_WEB_PASSWORD:?Set TTD_WEB_PASSWORD in .env}
       - AVMEDIA_TTD_DB_DIR=/app/ttd_db
       - AVMEDIA_EMBY_URL=http://127.0.0.1:${EMBY_PORT:-8096}
       - AVMEDIA_EMBY_API_KEY=${EMBY_API_KEY:-}
@@ -31,7 +28,7 @@ services:
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs
-      - ./tgtodrive/db:/app/ttd_db
+      - ${TTD_DB_DIR:-./tgtodrive/db}:/app/ttd_db
       - ${MEDIA_ADULT_DIR:-./media/adult}:/media/adult
     restart: unless-stopped
 
@@ -42,9 +39,9 @@ services:
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - ENV_WEB_PASSPORT=${TTD_WEB_USER:-admin}
-      - ENV_WEB_PASSWORD=${TTD_WEB_PASSWORD:-ChangeMe_StrongPass_123}
+      - ENV_WEB_PASSWORD=${TTD_WEB_PASSWORD:?Set TTD_WEB_PASSWORD in .env}
     volumes:
-      - ./tgtodrive/db:/app/db
+      - ${TTD_DB_DIR:-./tgtodrive/db}:/app/db
       # TgtoDrive 的 /app/strm 与 avmedia-manager 和 Emby 共享同一宿主机目录
       - ${MEDIA_ADULT_DIR:-./media/adult}:/app/strm
     restart: unless-stopped
@@ -58,7 +55,7 @@ services:
       - UID=${PUID:-1000}
       - GID=${PGID:-1000}
     volumes:
-      - ./emby/config:/config
+      - ${EMBY_CONFIG_DIR:-./emby/config}:/config
       - ${MEDIA_ADULT_DIR:-./media/adult}:/media/adult
     # 如需 Intel 核显硬件加速，可取消下方注释：
     # devices:

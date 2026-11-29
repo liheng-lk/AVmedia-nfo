@@ -19,6 +19,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Validate deployment Compose files
+        env:
+          AVMEDIA_WEB_PASSWORD: ci-validation-only
+          TTD_WEB_PASSWORD: ci-validation-only
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.standalone.yml config --quiet
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
