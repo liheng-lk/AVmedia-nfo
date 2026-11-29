@@ -8,6 +8,7 @@
 
 services:
   avmedia-manager:
+    image: ${AVMEDIA_IMAGE:-ghcr.io/liheng-lk/avmedia-nfo:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -16,6 +17,8 @@ services:
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - AVMEDIA_CONFIG=/app/config/config.yaml
+      - AVMEDIA_WEB_USER=${AVMEDIA_WEB_USER:-admin}
+      - AVMEDIA_WEB_PASSWORD=${AVMEDIA_WEB_PASSWORD:-}
       - AVMEDIA_STRM_DIR=/media/adult
       - AVMEDIA_TTD_URL=http://127.0.0.1:${TTD_PORT:-12366}
       - AVMEDIA_TTD_USER=${TTD_WEB_USER:-admin}
