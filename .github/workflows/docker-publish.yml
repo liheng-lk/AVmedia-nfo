@@ -37,6 +37,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && format('{0}/avmedia-nfo', secrets.DOCKERHUB_USERNAME) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,19 +55,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Log in to Docker Hub (optional)
-        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
-        env:
-          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && format('{0}/avmedia-nfo', secrets.DOCKERHUB_USERNAME) || '' }}
         with:
           images: |
-            ghcr.io/${{ github.repository }}
+            ghcr.io/liheng-lk/avmedia-nfo
             ${{ env.DOCKERHUB_IMAGE }}
           tags: |
             type=ref,event=branch
