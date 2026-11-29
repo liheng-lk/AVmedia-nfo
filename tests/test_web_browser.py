@@ -1,4 +1,5 @@
 """Browser integration: actual console and FastAPI, mocked external providers."""
+from pathlib import Path
 import socket
 import threading
 import time
@@ -16,6 +17,7 @@ from avmedia.web.app import create_web_app
 def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
     playwright = pytest.importorskip("playwright.sync_api")
     import avmedia.web.app as web
+    shots=Path('web-screenshots'); shots.mkdir(exist_ok=True)
 
     media = tmp_path / "media"
     media.mkdir()
@@ -39,7 +41,7 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
         def resolve_dir_id(self, path, **kwargs):
             assert path == "/整理库"
             return "123458"
-        def list_dir(self, parent_id):
+        def list_dir(self, parent_id, **kwargs):
             return {
                 "123458": [SimpleNamespace(file_id="123459",name="无番号",is_dir=True)],
                 "": [SimpleNamespace(file_id="123456",name="待整理",is_dir=True),
@@ -69,9 +71,11 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "TgtoDriveClient", FakeTTD)
     monkeypatch.setattr(GuangyaAuthenticator, "get_user_info", lambda self: {"data":{"nickname":"浏览器测试昵称","userId":"123"}})
     def fake_emby_get(url, **kwargs):
+        if url.endswith("/emby/Items"):
+            return httpx.Response(200,json={"TotalRecordCount":128})
         assert url == "http://emby.test:8096/emby/Library/VirtualFolders"
         assert kwargs["headers"]["X-Emby-Token"] == "emby-test"
-        return httpx.Response(200,json=[{"ItemId":"42","Name":"测试库"}])
+        return httpx.Response(200,json=[{"ItemId":"42","Name":"测试库","Locations":["/media/adult"]}])
     monkeypatch.setattr(web.httpx, "get", fake_emby_get)
     emby_calls = []
     def fake_emby_post(url, **kwargs):
@@ -94,14 +98,17 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
         with playwright.sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
-                page = browser.new_page(viewport={"width":390,"height":844})
+                page = browser.new_page(viewport={"width":1440,"height":1000})
+                def shot(name):
+                    page.screenshot(path=str(shots/(name+".png")),animations="disabled")
                 page.goto(f"http://127.0.0.1:{port}/login")
                 page.locator('input[name="username"]').fill("admin")
                 page.locator('input[name="password"]').fill("browser-test-password")
                 page.locator('form').evaluate("(form) => form.requestSubmit()")
                 page.wait_for_url(f"http://127.0.0.1:{port}/")
-                page.locator('[data-page="auth"]').click()
+                page.locator('[data-page="config"]').click()
                 playwright.expect(page.locator("#gyProfile")).to_contain_text("浏览器测试昵称")
+                shot("01-service-config")
                 page.locator('[data-page="organize"]').click()
                 playwright.expect(page.locator("#cfgTarget")).not_to_have_value("")
                 page.get_by_role("button",name="选择 / 添加源目录").click()
@@ -112,11 +119,14 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
                 page.get_by_role("button",name="选择整理目录").click()
                 page.locator("#pickerList").get_by_text("整理库").click()
                 page.locator("#pickerSelect").click()
+                shot("02-cloud-organize")
                 page.locator('[data-page="strm"]').click()
                 page.get_by_role("button",name="选择 STRM 目录").click()
                 page.locator("#pickerList").get_by_text(str(media),exact=False).click()
                 page.locator("#pickerList").get_by_text("STRM子目录").click()
                 page.locator("#pickerSelect").click()
+                shot("03-strm-generation")
+                page.locator('[data-page="config"]').click()
                 page.locator("#cfgTtdUrl").fill("http://ttd.test:12366")
                 page.get_by_role("button",name="保存并测试 TTD").click()
                 playwright.expect(page.locator("#configResult")).to_contain_text("TTD API 验证成功")
@@ -143,7 +153,9 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
                 playwright.expect(page.locator("#taskResult")).to_contain_text('"local_delta": 1', timeout=10000)
                 assert (media / "STRM子目录" / "旅行记录.strm").exists()
                 page.locator('[data-page="scrape"]').click()
-                playwright.expect(page.get_by_role("button",name="提取缺失海报")).to_be_visible()
+                playwright.expect(page.get_by_role("button",name="提取无番号海报与 NFO")).to_be_visible()
+                shot("04-scrape")
+                page.get_by_text("独立工具（所有 STRM）").click()
                 page.get_by_role("button",name="生成缺失 NFO").click()
                 playwright.expect(page.locator("#progressItems")).to_contain_text("旅行记录.strm", timeout=10000)
                 playwright.expect(page.locator("#progressCounts")).to_contain_text("成功 1")
@@ -151,6 +163,13 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
                 page.get_by_role("button",name="刷新 Emby 媒体库").click()
                 playwright.expect(page.locator("#taskResult")).to_contain_text("外部请求已提交",timeout=10000)
                 assert len(emby_calls) == 1
+                shot("05-emby")
+                page.locator('[data-page="dashboard"]').click()
+                playwright.expect(page.locator("#stEmby")).to_have_text("128",timeout=15000)
+                shot("06-dashboard")
+                page.set_viewport_size({"width":390,"height":844})
+                page.locator('[data-page="organize"]').click()
+                shot("07-mobile")
             finally:
                 browser.close()
     finally:
