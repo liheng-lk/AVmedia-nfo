@@ -19,6 +19,7 @@ from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
+from avmedia.web.login_routes import router as login_router
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         version="0.1.0",
         description="光鸭云盘整理 + TgtoDrive STRM + 本地刮削与 Emby NFO 管理服务",
     )
+
+    # 挂载单用户登录路由
+    app.include_router(login_router)
 
     def _run_background(task_name: str, job_fn: Callable[[], Any]) -> Dict[str, Any]:
         if not task_lock.acquire(blocking=False):
