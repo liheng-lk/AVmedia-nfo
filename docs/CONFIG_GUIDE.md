@@ -12,7 +12,7 @@
 cp config/config.example.yaml config/config.yaml
 ```
 
-Docker 部署也可以在项目目录的 `.env` 中设置 `AVMEDIA_WEB_PASSWORD`。Compose 已将该变量传入容器。
+Docker 单文件部署直接在 Compose 的 `environment` 中设置 `AVMEDIA_WEB_PASSWORD`，无需额外环境变量文件。请在启动前填写自己的强密码，不要将真实密码提交到公开仓库。
 
 ### 1.2 设置单用户登录（管理员模式）
 

@@ -1,28 +1,27 @@
-# AVmedia-nfo 独立部署：连接已有 TgtoDrive / Emby，不创建其他容器。
-# 请先在 .env 设置真实媒体库和 TTD 数据目录、服务地址及密码。
-
+# 独立部署：仅启动 AVmedia-nfo，连接已有 TgtoDrive / Emby。
+# 启动前修改 environment 中的密码、服务地址，以及 volumes 中的宿主机路径。
 services:
   avmedia-manager:
-    image: ${AVMEDIA_IMAGE:-liheng6668/avmedia-nfo:latest}
+    image: liheng6668/avmedia-nfo:latest
     container_name: avmedia-manager
     network_mode: host
     environment:
-      - TZ=${TZ:-Asia/Shanghai}
-      - AVMEDIA_CONFIG=/app/config/config.yaml
-      - AVMEDIA_WEB_USER=${AVMEDIA_WEB_USER:-admin}
-      - AVMEDIA_WEB_PASSWORD=${AVMEDIA_WEB_PASSWORD:-}
-      - AVMEDIA_STRM_DIR=/media/adult
-      - AVMEDIA_TTD_URL=${TTD_URL:-http://127.0.0.1:12366}
-      - AVMEDIA_TTD_USER=${TTD_WEB_USER:-}
-      - AVMEDIA_TTD_PASSWORD=${TTD_WEB_PASSWORD:-}
-      - AVMEDIA_TTD_DB_DIR=/app/ttd_db
-      - AVMEDIA_EMBY_URL=${EMBY_URL:-http://127.0.0.1:8096}
-      - AVMEDIA_EMBY_API_KEY=${EMBY_API_KEY:-}
-      - AVMEDIA_PROXY=${SCRAPER_PROXY:-}
+      TZ: "Asia/Shanghai"
+      AVMEDIA_CONFIG: "/app/config/config.yaml"
+      AVMEDIA_WEB_USER: "admin"
+      AVMEDIA_WEB_PASSWORD: "" # 必填：设置自己的管理密码
+      AVMEDIA_STRM_DIR: "/media/adult"
+      AVMEDIA_TTD_URL: "http://127.0.0.1:12366"
+      AVMEDIA_TTD_USER: "admin"
+      AVMEDIA_TTD_PASSWORD: "" # 已有 TTD 的登录密码；也可在配置中填写 OpenAPI token
+      AVMEDIA_TTD_DB_DIR: "/app/ttd_db"
+      AVMEDIA_EMBY_URL: "http://127.0.0.1:8096"
+      AVMEDIA_EMBY_API_KEY: "" # 可选：Emby API Key
+      AVMEDIA_PROXY: "" # 可选：例如 http://127.0.0.1:7890
     volumes:
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs
-      - ${TTD_DB_DIR:-./tgtodrive/db}:/app/ttd_db
-      - ${MEDIA_ADULT_DIR:-./media/adult}:/media/adult
+      - ./tgtodrive/db:/app/ttd_db # 改为已有 TTD 的 /app/db 对应宿主机路径
+      - ./media/adult:/media/adult # 改为已有媒体库的宿主机路径
     restart: unless-stopped

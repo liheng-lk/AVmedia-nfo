@@ -1,35 +1,30 @@
-# ==============================================================================
-# AVmedia-nfo 全栈一键部署 Docker Compose
-# 包含三大核心服务：
-#   1. avmedia-manager : 光鸭云盘整理 + 本地 STRM 刮削/截图/NFO 生成 + Web 配置界面 (:8090)
-#   2. tgtodrive       : 光鸭云盘 STRM 全量/增量生成与 302 直链服务 (:12366)
-#   3. emby            : 媒体服务器 (:8096)，挂载同一份 /media/adult 本地 STRM 媒体库
-# ==============================================================================
-
+# 完整部署：AVmedia-nfo + TgtoDrive + Emby。
+# 启动前设置 AVmedia-nfo 管理密码和 TTD 密码，按需修改媒体库路径。
+# TTD 与 AVmedia-nfo 的 TTD 账号、密码必须一致。
 services:
   avmedia-manager:
-    image: ${AVMEDIA_IMAGE:-liheng6668/avmedia-nfo:latest}
+    image: liheng6668/avmedia-nfo:latest
     container_name: avmedia-manager
     network_mode: host
     environment:
-      - TZ=${TZ:-Asia/Shanghai}
-      - AVMEDIA_CONFIG=/app/config/config.yaml
-      - AVMEDIA_WEB_USER=${AVMEDIA_WEB_USER:-admin}
-      - AVMEDIA_WEB_PASSWORD=${AVMEDIA_WEB_PASSWORD:-}
-      - AVMEDIA_STRM_DIR=/media/adult
-      - AVMEDIA_TTD_URL=http://127.0.0.1:${TTD_PORT:-12366}
-      - AVMEDIA_TTD_USER=${TTD_WEB_USER:-admin}
-      - AVMEDIA_TTD_PASSWORD=${TTD_WEB_PASSWORD:?Set TTD_WEB_PASSWORD in .env}
-      - AVMEDIA_TTD_DB_DIR=/app/ttd_db
-      - AVMEDIA_EMBY_URL=http://127.0.0.1:${EMBY_PORT:-8096}
-      - AVMEDIA_EMBY_API_KEY=${EMBY_API_KEY:-}
-      - AVMEDIA_PROXY=${SCRAPER_PROXY:-}
+      TZ: "Asia/Shanghai"
+      AVMEDIA_CONFIG: "/app/config/config.yaml"
+      AVMEDIA_WEB_USER: "admin"
+      AVMEDIA_WEB_PASSWORD: "" # 必填：设置独立强密码
+      AVMEDIA_STRM_DIR: "/media/adult"
+      AVMEDIA_TTD_URL: "http://127.0.0.1:12366"
+      AVMEDIA_TTD_USER: &ttd_user "admin"
+      AVMEDIA_TTD_PASSWORD: &ttd_password "" # 必填：设置 TTD 强密码，下方自动复用
+      AVMEDIA_TTD_DB_DIR: "/app/ttd_db"
+      AVMEDIA_EMBY_URL: "http://127.0.0.1:8096"
+      AVMEDIA_EMBY_API_KEY: "" # 可选：Emby API Key
+      AVMEDIA_PROXY: ""
     volumes:
       - ./config:/app/config
       - ./data:/app/data
       - ./logs:/app/logs
-      - ${TTD_DB_DIR:-./tgtodrive/db}:/app/ttd_db
-      - ${MEDIA_ADULT_DIR:-./media/adult}:/media/adult
+      - ./tgtodrive/db:/app/ttd_db
+      - ./media/adult:/media/adult
     restart: unless-stopped
 
   tgtodrive:
@@ -37,27 +32,26 @@ services:
     container_name: TgtoDrive
     network_mode: host
     environment:
-      - TZ=${TZ:-Asia/Shanghai}
-      - ENV_WEB_PASSPORT=${TTD_WEB_USER:-admin}
-      - ENV_WEB_PASSWORD=${TTD_WEB_PASSWORD:?Set TTD_WEB_PASSWORD in .env}
+      TZ: "Asia/Shanghai"
+      ENV_WEB_PASSPORT: *ttd_user
+      ENV_WEB_PASSWORD: *ttd_password
     volumes:
-      - ${TTD_DB_DIR:-./tgtodrive/db}:/app/db
-      # TgtoDrive 的 /app/strm 与 avmedia-manager 和 Emby 共享同一宿主机目录
-      - ${MEDIA_ADULT_DIR:-./media/adult}:/app/strm
+      - ./tgtodrive/db:/app/db
+      - ./media/adult:/app/strm
     restart: unless-stopped
 
   emby:
-    image: ${EMBY_IMAGE:-amilys/embyserver:latest}
+    image: amilys/embyserver:latest
     container_name: emby-server
     network_mode: host
     environment:
-      - TZ=${TZ:-Asia/Shanghai}
-      - UID=${PUID:-1000}
-      - GID=${PGID:-1000}
+      TZ: "Asia/Shanghai"
+      UID: "1000"
+      GID: "1000"
     volumes:
-      - ${EMBY_CONFIG_DIR:-./emby/config}:/config
-      - ${MEDIA_ADULT_DIR:-./media/adult}:/media/adult
-    # 如需 Intel 核显硬件加速，可取消下方注释：
+      - ./emby/config:/config
+      - ./media/adult:/media/adult
+    # Intel 核显硬件加速（可选）：
     # devices:
     #   - /dev/dri:/dev/dri
     restart: unless-stopped
