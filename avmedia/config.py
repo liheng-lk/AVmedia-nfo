@@ -223,6 +223,20 @@ class ScraperConfig(BaseModel):
     )
     poster_aspect_ratio: float = Field(default=0.70, gt=0.3, lt=1.5, description="竖版海报宽高比")
 
+    # 图片模糊选项
+    enable_poster_blur: bool = Field(
+        default=False,
+        description="是否对生成的 poster.jpg 进行高斯模糊处理（适用于需要隐私保护的场景）"
+    )
+    poster_blur_radius: int = Field(
+        default=15, ge=1, le=50,
+        description="海报模糊半径（像素），值越大模糊越强"
+    )
+    blur_overwrite_original: bool = Field(
+        default=False,
+        description="模糊是否覆盖原始 poster.jpg（关闭则额外生成 poster_blur.jpg）"
+    )
+
     # NFO 生成规则（Emby NFO 读取器优先模式兼容）
     nfo_title_template: str = Field(
         default="{code} {title}",
@@ -276,7 +290,10 @@ class ScheduleConfig(BaseModel):
     scrape_cron: str = Field(default="20 */2 * * *", description="本地 STRM 增量刮削 Cron 表达式（默认每 2 小时）")
     web_host: str = Field(default="0.0.0.0", description="Web 管理控制台监听地址")
     web_port: int = Field(default=8090, ge=1, le=65535, description="Web 管理控制台监听端口")
-    web_access_token: str = Field(default="", description="可选：Web 管理端访问密码/Token（留空则免密）")
+    # 单用户登录（管理员模式）
+    web_username: str = Field(default="admin", description="Web 控制台登录用户名（单用户管理员）")
+    web_password: str = Field(default="", description="Web 控制台登录密码（留空则免密访问，建议设置）")
+    web_access_token: str = Field(default="", description="可选：兼容旧版 Token 访问（优先使用用户名密码登录）")
     state_db_path: str = Field(default="/app/data/state.db", description="SQLite 状态数据库文件路径")
     log_level: str = Field(default="INFO", description="日志级别：DEBUG / INFO / WARNING / ERROR")
     log_file: str = Field(default="/app/logs/avmedia.log", description="日志文件路径")
@@ -336,6 +353,10 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         cfg.emby.api_key = os.environ["AVMEDIA_EMBY_API_KEY"]
     if os.environ.get("AVMEDIA_PROXY"):
         cfg.scraper.proxy = os.environ["AVMEDIA_PROXY"]
+    if os.environ.get("AVMEDIA_WEB_USER"):
+        cfg.schedule.web_username = os.environ["AVMEDIA_WEB_USER"]
+    if os.environ.get("AVMEDIA_WEB_PASSWORD"):
+        cfg.schedule.web_password = os.environ["AVMEDIA_WEB_PASSWORD"]
     return cfg
 
 
