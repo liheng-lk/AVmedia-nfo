@@ -27,7 +27,7 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
     assert client.get("/api/health").status_code == 200
     html_resp = client.get("/")
     assert html_resp.status_code == 200
-    assert "AVmedia-nfo 控制台" in html_resp.text
+    assert "AVmedia-nfo · 控制台" in html_resp.text
 
     # Protected API rejects missing token
     assert client.get("/api/status").status_code == 401
