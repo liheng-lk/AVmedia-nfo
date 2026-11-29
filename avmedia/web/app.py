@@ -23,6 +23,7 @@ from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
+from avmedia.utils.progress import TaskProgress
 from avmedia.web.auth import get_session_user
 from avmedia.web.login_routes import create_login_router
 
@@ -64,6 +65,10 @@ class ScrapeTaskRequest(BaseModel):
     incremental: Optional[bool] = None
 
 
+class OutputTaskRequest(BaseModel):
+    overwrite: bool = False
+
+
 class PromoteUnknownRequest(BaseModel):
     strm_path: str
     code: str
@@ -73,6 +78,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     """Create FastAPI web console bound to `config_path`."""
     cfg_file = resolve_config_path(config_path)
     task_lock = Lock()
+    progress = TaskProgress()
     qr_sessions: Dict[str, tuple[str, float]] = {}
     qr_lock = Lock()
     task_state: Dict[str, Any] = {
@@ -135,14 +141,24 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             )
         task_state["running"] = True
         task_state["current_task"] = task_name
+        task_state["last_result"] = None
+        progress.reset()
+        progress.emit("phase", phase="准备任务", detail=task_name)
+        logger.info("[任务] 开始：%s", task_name)
 
         def _worker() -> None:
             try:
                 res = job_fn()
-                task_state["last_result"] = {"task": task_name, "ok": True, "data": res}
+                def has_errors(value):
+                    return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape")))
+                failed = has_errors(res)
+                task_state["last_result"] = {"task": task_name, "ok": not failed, "data": res}
+                progress.emit("finish", state="partial" if failed else "finished", detail="存在失败项，请查看详情" if failed else "任务结束")
+                logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.exception("后台任务 [%s] 执行失败", task_name)
                 task_state["last_result"] = {"task": task_name, "ok": False, "error": str(exc)}
+                progress.emit("finish", state="error", detail=str(exc))
             finally:
                 task_state["running"] = False
                 task_state["current_task"] = ""
@@ -424,7 +440,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
                 organizer = CloudOrganizer(cfg.organize, cloud, db)
-                return organizer.run(dry_run=req.dry_run).to_dict()
+                return organizer.run(dry_run=req.dry_run, progress=progress.emit).to_dict()
 
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
         return _run_background(label, _job)
@@ -452,6 +468,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     full=req.full,
                     folder_ids=folder_ids or None,
                     wait=bool(folder_ids),
+                    progress=progress.emit,
                 )
 
         return _run_background("阶段二：TgtoDrive STRM 同步", _job)
@@ -472,13 +489,44 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     resolver = cloud_ctx.get_download_url
 
                 with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
-                    return pipe.run(incremental=req.incremental).to_dict()
+                    return pipe.run(incremental=req.incremental, progress=progress.emit).to_dict()
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
 
         label = "阶段三：本地 STRM 刮削"
         return _run_background(label, _job)
+
+    def _trigger_output(mode: str, req: OutputTaskRequest) -> Dict[str, Any]:
+        def _job() -> Dict[str, Any]:
+            cfg = get_cfg()
+            cloud_ctx = None
+            try:
+                resolver = None
+                if mode == "poster" and cfg.scraper.guangya_direct_url_fallback:
+                    auth = GuangyaAuthenticator(cfg.guangya)
+                    has_creds = auth.creds.is_configured
+                    auth.close()
+                    if has_creds:
+                        try:
+                            cloud_ctx = GuangyaCloudService(cfg.guangya)
+                            resolver = cloud_ctx.get_download_url
+                        except Exception:
+                            logger.warning("光鸭直链兜底不可用，将尝试原 STRM 链接")
+                with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
+                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress.emit)
+            finally:
+                if cloud_ctx is not None:
+                    cloud_ctx.close()
+        return _run_background("STRM 海报截图" if mode == "poster" else "STRM NFO 生成", _job)
+
+    @app.post("/api/tasks/posters", dependencies=[Depends(verify_token)])
+    def trigger_posters(req: OutputTaskRequest) -> Dict[str, Any]:
+        return _trigger_output("poster", req)
+
+    @app.post("/api/tasks/nfo", dependencies=[Depends(verify_token)])
+    def trigger_nfo(req: OutputTaskRequest) -> Dict[str, Any]:
+        return _trigger_output("nfo", req)
 
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
     def trigger_full_pipeline() -> Dict[str, Any]:
@@ -489,20 +537,28 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             folder_ids: list[str] = []
             with GuangyaCloudService(cfg.guangya) as cloud:
                 if cfg.organize.enabled:
-                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run()
+                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run(progress=progress.emit)
                     out["organize"] = org_rep.to_dict()
                     folder_ids = list(org_rep.top_dir_ids.values())
+                    if org_rep.dry_run:
+                        progress.emit("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
+                        return out
                 with TgtoDriveClient(cfg.tgtodrive) as ttd:
                     out["ttd_sync"] = ttd.trigger_strm_sync(
                         full=False,
                         folder_ids=folder_ids or None,
                         wait=bool(folder_ids),
+                        progress=progress.emit,
                     )
+                if not out['ttd_sync'].get('confirmed'):
+                    progress.emit('message', detail='TTD 未确认同步完成，暂停后续刮削；请在 TTD 确认后手动启动刮削')
+                    out['scrape'] = {'skipped': True, 'reason': 'TTD 未确认完成'}
+                    return out
                 if cfg.scraper.enabled:
                     with LocalStrmPipeline(
                         cfg, db, guangya_url_resolver=cloud.get_download_url
                     ) as pipe:
-                        out["scrape"] = pipe.run().to_dict()
+                        out["scrape"] = pipe.run(progress=progress.emit).to_dict()
             return out
 
         return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)
@@ -563,5 +619,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.get("/api/logs", dependencies=[Depends(verify_token)])
     def recent_logs(limit: int = 150) -> Dict[str, Any]:
         return {"logs": RING_LOG_HANDLER.get_entries(limit=min(500, max(10, limit)))}
+
+    @app.get("/api/tasks/progress", dependencies=[Depends(verify_token)])
+    def task_progress() -> Dict[str, Any]:
+        return {"task": dict(task_state), "progress": progress.snapshot()}
 
     return app

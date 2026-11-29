@@ -114,6 +114,13 @@ def test_browser_directory_selection_and_configuration(tmp_path, monkeypatch):
                 saved = load_config(cfg_path)
                 assert saved.organize.source_dirs == ["/待整理/子目录"]
                 assert saved.tgtodrive.strm_output_dir == str(media / "STRM子目录")
+                (media / "STRM子目录" / "旅行记录.strm").write_text("http://localhost/test", encoding="utf-8")
+                page.locator('[data-page="dashboard"]').click()
+                playwright.expect(page.get_by_role("button",name="生成 STRM（TTD）")).to_be_visible()
+                playwright.expect(page.get_by_role("button",name="提取缺失海报")).to_be_visible()
+                page.get_by_role("button",name="生成缺失 NFO").click()
+                playwright.expect(page.locator("#progressItems")).to_contain_text("旅行记录.strm", timeout=10000)
+                playwright.expect(page.locator("#progressCounts")).to_contain_text("成功 1")
             finally:
                 browser.close()
     finally:

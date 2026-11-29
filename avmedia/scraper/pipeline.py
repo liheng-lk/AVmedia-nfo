@@ -114,10 +114,12 @@ class LocalStrmPipeline:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def run(self, *, incremental: Optional[bool] = None) -> ScrapeReport:
+    def run(self, *, incremental: Optional[bool] = None, progress=None) -> ScrapeReport:
         """Scan `strm_library_dir` and process all `.strm` files."""
         inc = self.scfg.incremental if incremental is None else incremental
         report = ScrapeReport(incremental=inc)
+        emit = progress or (lambda *args, **kwargs: None)
+        emit('phase', phase='STRM 刮削', detail='扫描本地媒体库')
 
         if not self.scfg.enabled:
             logger.info("阶段三（本地 STRM 刮削）已在配置中禁用，跳过执行。")
@@ -130,6 +132,7 @@ class LocalStrmPipeline:
             return report
 
         strm_files = sorted(lib_root.rglob("*.strm"))
+        emit("total", total=len(strm_files))
         logger.info("在 %s 发现 %d 个本地 STRM 文件 (incremental=%s)", lib_root, len(strm_files), inc)
 
         changed_count = 0
@@ -138,6 +141,8 @@ class LocalStrmPipeline:
         logger.info("启动并发刮削 (max_workers=%d)", max_workers)
 
         def _safe_process(strm_file: Path) -> ScrapeItemResult:
+            emit('start', key=str(strm_file), file=str(strm_file))
+            logger.info('[STRM] 开始处理：%s', strm_file)
             if not strm_file.exists():
                 return ScrapeItemResult(strm_path=str(strm_file), code="", is_coded=False, status="skipped", detail="file missing")
             return self._process_single_strm(
@@ -153,6 +158,9 @@ class LocalStrmPipeline:
                 res = fut.result()
                 report.scanned_strm += 1
                 report.items.append(res)
+                result_status = 'error' if res.status == 'error' else 'skipped' if res.status == 'skipped' else 'success'
+                emit('result', key=str(futures[fut]), file=str(futures[fut]), status=result_status, action='刮削', target=res.strm_path, detail=res.detail, poster=res.poster_path, nfo=res.nfo_path)
+                logger.info('[STRM %d/%d] %s：%s %s', report.scanned_strm, len(strm_files), res.status, res.strm_path, res.detail)
                 if res.status == "skipped":
                     report.skipped += 1
                 elif res.status == "ok":
@@ -176,6 +184,77 @@ class LocalStrmPipeline:
             report.errors,
         )
         return report
+
+    def run_outputs(self, mode: str, *, overwrite: bool = False, progress=None) -> Dict[str, object]:
+        """Generate only requested output, without moving or renaming source STRM files."""
+        if mode not in {"poster", "nfo"}:
+            raise ValueError("未知输出类型")
+        root = Path(self.scfg.strm_library_dir).resolve()
+        emit = progress or (lambda *args, **kwargs: None)
+        label = "海报截图" if mode == "poster" else "NFO 生成"
+        emit("phase", phase=label, detail="扫描本地媒体库")
+        if not root.is_dir():
+            raise FileNotFoundError("STRM 媒体库目录不存在")
+        files = sorted(path for path in root.rglob("*.strm")
+                       if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root))
+        counts = {"total": len(files), "processed": 0, "success": 0, "skipped": 0, "errors": 0}
+        items = []
+        emit("total", total=len(files))
+        logger.info("[%s] 共 %d 个 STRM", label, len(files))
+        # Sequential processing avoids concurrent writes to folder-scoped posters.
+        for index, path in enumerate(files, 1):
+            status, detail = "error", ""
+            target = path.parent / "poster.jpg" if mode == "poster" else path.with_suffix(".nfo")
+            emit("start", file=str(path))
+            logger.info("[%s %d/%d] 开始：%s", label, index, len(files), path)
+            try:
+                if target.is_symlink():
+                    raise ValueError("拒绝写入符号链接")
+                if target.exists() and not overwrite:
+                    status, detail = "skipped", "输出已存在"
+                else:
+                    url = read_strm_url(path)
+                    fid = extract_guangya_file_id(url)
+                    parsed, manifest = self._detect_code_and_manifest(path, fid)
+                    if mode == "poster":
+                        if not url:
+                            raise ValueError("STRM 播放地址为空")
+                        if len(list(path.parent.glob("*.strm"))) > 1:
+                            raise ValueError("同目录有多个 STRM，请先整理为独立目录，避免海报互相覆盖")
+                        shot = self.screenshot.extract_poster(url, target, copy_as_fanart=False)
+                        if not shot:
+                            raise RuntimeError("FFmpeg 截图失败，请检查播放直链")
+                    elif parsed.is_coded:
+                        assert parsed.code
+                        meta = self.aggregator.scrape(parsed.code, category=parsed.category)
+                        if meta is None:
+                            meta = MovieMetadata(code=parsed.code, title=parsed.code, source="fallback", category=parsed.category)
+                        tags = []
+                        if parsed.has_chinese_sub or (manifest and manifest.get("has_chinese_sub")):
+                            tags.append("中文字幕")
+                        if parsed.is_uncensored_leak:
+                            tags.append("无码流出")
+                        xml = build_coded_nfo_xml(meta, title_template=self.scfg.nfo_title_template,
+                                                  lockdata=self.scfg.nfo_lockdata, extra_tags=tags)
+                        write_nfo_file(xml, target)
+                    else:
+                        title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
+                        xml = build_uncoded_nfo_xml(title=title, unique_key=str(path.relative_to(root).with_suffix("")),
+                                                    default_plot=self.scfg.unknown_default_plot,
+                                                    pending_tag=self.scfg.unknown_pending_tag, lockdata=self.scfg.nfo_lockdata)
+                        write_nfo_file(xml, target)
+                    status, detail = "success", str(target)
+            except Exception as exc:
+                detail = str(exc)
+            counts["processed"] += 1
+            counts[{"success": "success", "skipped": "skipped", "error": "errors"}[status]] += 1
+            item = {"file": str(path), "status": status, "action": label, "target": str(target), "detail": detail}
+            items.append(item)
+            emit("result", **item)
+            logger.log(logging.WARNING if status == "error" else logging.INFO,
+                       "[%s %d/%d] %s：%s | %s", label, index, len(files), status, path, detail)
+        logger.info("[%s] 完成：成功 %d，跳过 %d，失败 %d", label, counts["success"], counts["skipped"], counts["errors"])
+        return {**counts, "mode": mode, "overwrite": overwrite, "items": items[-200:]}
 
     def _detect_code_and_manifest(
         self, strm_file: Path, file_id: str
@@ -406,6 +485,8 @@ class LocalStrmPipeline:
         )
         write_nfo_file(xml_str, nfo_path, also_write_movie_nfo=self.scfg.also_write_movie_nfo)
 
+        logger.info('[NFO] 已生成：%s', nfo_path)
+        logger.info('[海报] 开始获取：%s', strm_file.name)
         art = self.artwork.save_movie_artwork(
             folder,
             cover_url=meta.cover_url,
@@ -478,6 +559,7 @@ class LocalStrmPipeline:
             title = folder_name
 
         # Extract keyframe from STRM direct/302 URL using ffmpeg
+        logger.info('[海报] 开始 STRM 截图：%s', strm_file.name)
         shot = self.screenshot.extract_poster(strm_url, poster_target)
         poster_path = str(shot) if shot else (str(poster_target) if poster_target.exists() else "")
 
@@ -490,6 +572,9 @@ class LocalStrmPipeline:
         )
         write_nfo_file(xml_str, nfo_path, also_write_movie_nfo=self.scfg.also_write_movie_nfo)
 
+        logger.info("[NFO] 已生成：%s", nfo_path)
+        if not poster_path:
+            logger.warning("[海报] 截图未成功：%s", strm_file.name)
         status = "ok" if poster_path else "ok_no_poster"
         self.db.upsert_strm_record(
             strm_path=strm_file,

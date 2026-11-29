@@ -109,10 +109,12 @@ class CloudOrganizer:
                     return f"命中广告关键词 '{kw}' 且体积 {size_mb:.1f} MB"
         return None
 
-    def run(self, *, dry_run: Optional[bool] = None) -> OrganizeReport:
+    def run(self, *, dry_run: Optional[bool] = None, progress=None) -> OrganizeReport:
         """Execute recursive scan, small file cleanup, AV code rename, and folder archiving."""
         is_dry = self.config.dry_run if dry_run is None else dry_run
         report = OrganizeReport(dry_run=is_dry)
+        emit = progress or (lambda *args, **kwargs: None)
+        emit('phase', phase='网盘整理预览' if is_dry else '网盘整理', detail='扫描源目录')
 
         if not self.config.enabled:
             logger.info("阶段一（网盘整理）已在配置中禁用，跳过执行。")
@@ -140,11 +142,13 @@ class CloudOrganizer:
         collected: list[tuple[str, GuangyaFileEntry]] = []
 
         for src_spec in self.config.source_dirs:
+            emit('message', detail=f'扫描源目录：{src_spec}')
             try:
                 src_id = self.cloud.resolve_dir_id(src_spec, create_if_missing=False)
             except FileNotFoundError as exc:
                 logger.warning("跳过不存在的扫描源目录 '%s': %s", src_spec, exc)
                 report.errors += 1
+                emit('message', detail=f'源目录不存在：{src_spec}')
                 continue
 
             walk_skip = set(skip_ids)
@@ -162,8 +166,14 @@ class CloudOrganizer:
         collected.sort(key=lambda pair: pair[1].size, reverse=True)
         allocated_names: Dict[str, set[str]] = {}
 
+        emit('total', total=len(collected))
+        logger.info('网盘扫描结束，共 %d 个视频', len(collected))
         for rel_dir, entry in collected:
             report.scanned_videos += 1
+            source = f'{rel_dir}/{entry.name}'
+            emit('start', key=entry.file_id, file=source)
+            logger.info('[网盘 %d/%d] 开始：%s', report.scanned_videos, len(collected), source)
+            old_actions, old_errors = len(report.actions), report.errors
             self._process_single_video(
                 entry=entry,
                 rel_dir=rel_dir,
@@ -173,6 +183,15 @@ class CloudOrganizer:
                 allocated_names=allocated_names,
                 report=report,
             )
+            action = report.actions[-1] if len(report.actions) > old_actions else None
+            status = 'error' if report.errors > old_errors else 'skipped' if action is None or action.action == 'skip' else 'success'
+            target = f'{action.target_rel_dir}/{action.new_name}' if action and action.new_name else ''
+            detail = action.detail if action else ''
+            kind = action.action if action else ('error' if status == 'error' else 'skip')
+            if status == 'error' and not detail:
+                detail = '操作失败，请查看实时日志'
+            emit('result', key=entry.file_id, file=source, status=status, action=kind, target=target, detail=detail)
+            logger.info('[网盘 %d/%d] %s：%s → %s %s', report.scanned_videos, len(collected), kind, source, target, detail)
 
         if not is_dry and self.config.organize_folders and target_root_id:
             try:

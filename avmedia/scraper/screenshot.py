@@ -224,6 +224,7 @@ class ScreenshotExtractor:
                 timestamps = self._build_candidate_timestamps(duration)
 
                 for ts in timestamps:
+                    logger.info('[截图] %s，尝试时间点 %d 秒', output_poster, ts)
                     ok = self._run_ffmpeg_single_frame(resolved_url, ts, tmp_frame)
                     if not ok or not tmp_frame.exists() or tmp_frame.stat().st_size < 512:
                         continue
@@ -249,6 +250,7 @@ class ScreenshotExtractor:
                 logger.info("所有时间点画面对比度偏低，已使用兜底帧生成海报: %s", output_poster)
                 return output_poster
 
+            logger.warning('[截图] 全部候选帧提取失败：%s', output_poster)
             return None
         finally:
             for temp in (tmp_frame, fallback_frame):
@@ -340,5 +342,5 @@ class ScreenshotExtractor:
             logger.error("未找到 ffmpeg 可执行文件 '%s'，请检查环境或容器镜像", self.scraper_cfg.ffmpeg_bin)
             return False
         except subprocess.TimeoutExpired:
-            logger.warning("ffmpeg 截图超时 (t=%ds): %s", seek_sec, url_or_path[:80])
+            logger.warning("ffmpeg 截图超时 (t=%ds)", seek_sec)
             return False

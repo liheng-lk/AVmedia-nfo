@@ -297,3 +297,30 @@ def test_loose_uncoded_strm_keeps_filename_and_cloud_manifest(tmp_path: Path) ->
         assert not src.exists()
         assert db.lookup_manifest(file_id=file_id)["original_name"] == original
         assert pipe._ensure_standard_local_layout(dest, root, parsed, "20261129", file_id) == dest
+
+
+def test_independent_poster_and_nfo_outputs(tmp_path, mock_ttd_media_server):
+    cfg = AppConfig()
+    root = tmp_path / "library"
+    folder = root / "旅行记录"
+    folder.mkdir(parents=True)
+    path = folder / "旅行记录.strm"
+    url = mock_ttd_media_server + "/playgy/1960000000000000099"
+    path.write_text(url, encoding="utf-8")
+    cfg.scraper.strm_library_dir = str(root)
+    cfg.scraper.screenshot_timestamps_sec = [1, 0]
+    db = StateDatabase(tmp_path / "output-state.db")
+    events = []
+    with LocalStrmPipeline(cfg, db) as pipe:
+        nfo = pipe.run_outputs("nfo", progress=lambda event, **data: events.append((event,data)))
+        assert nfo["success"] == 1 and path.with_suffix(".nfo").exists()
+        assert not (folder / "poster.jpg").exists()
+        assert ET.parse(path.with_suffix(".nfo")).getroot().findtext("title") == "旅行记录"
+        before = path.with_suffix(".nfo").read_bytes()
+        assert pipe.run_outputs("nfo")["skipped"] == 1
+        poster = pipe.run_outputs("poster")
+        assert poster["success"] == 1 and (folder / "poster.jpg").exists()
+        assert path.read_text(encoding="utf-8") == url
+        assert path.with_suffix(".nfo").read_bytes() == before
+        assert pipe.run_outputs("poster")["skipped"] == 1
+    assert any(event == "result" and data["file"] == str(path) and data["status"] == "success" for event,data in events)

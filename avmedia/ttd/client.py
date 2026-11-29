@@ -241,6 +241,7 @@ class TgtoDriveClient:
         folder_ids: Optional[List[str]] = None,
         wait: bool = False,
         timeout_sec: int = 300,
+        progress=None,
     ) -> Dict[str, Any]:
         """Trigger TgtoDrive Guangya STRM generation.
 
@@ -249,6 +250,8 @@ class TgtoDriveClient:
           straight into `<container_strm_dir>/<folder_name>` without requiring pre-saved TTD config!
         - Otherwise calls `POST /api/strm-sync/run` with `{"source": "光鸭云盘"}`.
         """
+        emit = progress or (lambda *args, **kwargs: None)
+        emit('phase', phase='TTD STRM 生成', detail='连接 TgtoDrive')
         headers = self._auth_headers()
         if "Authorization" not in headers and not self._logged_in_session:
             msg = (
@@ -259,10 +262,13 @@ class TgtoDriveClient:
             return {"triggered": False, "mode": "passive", "message": msg}
 
         if folder_ids:
+            emit('total', total=len([fid for fid in folder_ids if fid]))
             results: List[Dict[str, Any]] = []
             for fid in folder_ids:
                 if not fid:
                     continue
+                emit('start', file=str(fid))
+                logger.info('[TTD] 同步网盘目录 ID：%s', fid)
                 res = self.trigger_manual_folder_sync(
                     fid,
                     strm_dir=self.config.container_strm_dir,
@@ -270,10 +276,18 @@ class TgtoDriveClient:
                     timeout_sec=timeout_sec,
                 )
                 results.append(res)
-            ok = all(r.get("triggered") for r in results) if results else False
+                final = res.get('task_final') or {}
+                state = str(final.get('status') or final.get('state') or '').lower()
+                confirmed = state in {'completed','success','succeeded','done','finished'} and final.get('success') is not False
+                res['confirmed'] = confirmed
+                failed = not res.get('triggered') or state in {'failed','error','cancelled','timeout'} or final.get('success') is False
+                res['failed'] = failed
+                emit('result', file=str(fid), status='error' if failed else 'success' if confirmed else 'skipped', action='STRM 同步', detail=state or ('已提交，未确认完成' if res.get('triggered') else '提交失败'))
+            ok = all(r.get('triggered') and not r.get('failed') for r in results) if results else False
             return {
                 "triggered": ok,
                 "mode": "manual_folder_sync",
+                "confirmed": bool(results) and all(r.get("confirmed") for r in results),
                 "tasks": results,
             }
 
@@ -290,13 +304,15 @@ class TgtoDriveClient:
                 not isinstance(data, dict) or data.get("success") is not False
             )
             if ok:
-                logger.info("已触发 TgtoDrive [%s] STRM 同步: %s", self.config.strm_source_name, data)
+                emit("message", detail="TTD 已接受生成请求；未提供可确认的完成状态，请在 TTD 查看实际生成进度")
+                logger.info("已触发 TgtoDrive [%s] STRM 同步", self.config.strm_source_name)
             else:
                 logger.warning("TgtoDrive /api/strm-sync/run 返回 HTTP %s: %s", resp.status_code, data)
             return {
                 "triggered": ok,
                 "status_code": resp.status_code,
                 "mode": "full" if full else "configured_sync",
+                "confirmed": False,
                 "response": data,
             }
         except Exception as exc:
@@ -357,6 +373,7 @@ class TgtoDriveClient:
         """Poll `GET /api/manual-strm-groups?provider=guangya` until `tasks[task_id]` completes."""
         headers = self._auth_headers()
         deadline = time() + timeout_sec
+        last_progress = None
         while time() < deadline:
             try:
                 resp = self._http.get(
@@ -371,6 +388,10 @@ class TgtoDriveClient:
                     if isinstance(t_info, dict):
                         status = str(t_info.get("status") or t_info.get("state") or "").lower()
                         running = t_info.get("running")
+                        current = (status, running, t_info.get("progress"), t_info.get("processed"), t_info.get("total"))
+                        if current != last_progress:
+                            logger.info("[TTD] 任务 %s 状态=%s，进度=%s，已处理=%s，总数=%s", task_id, status or "未返回", current[2], current[3], current[4])
+                            last_progress = current
                         if running is False or status in {
                             "completed",
                             "success",

@@ -232,3 +232,31 @@ def test_qr_poll_reuses_device_identity(tmp_path, monkeypatch):
     assert client.post("/api/auth/qrcode/start", headers=headers).status_code == 200
     assert client.post("/api/auth/qrcode/poll", headers=headers, json={"device_code":"qr-test"}).json()["nickname"] == "测试账号"
     assert client.post("/api/auth/qrcode/poll", headers=headers, json={"device_code":"qr-test"}).json()["status"] == "expired"
+
+
+def test_task_progress_and_nfo_endpoint(tmp_path):
+    import time
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    root = tmp_path / "media"
+    root.mkdir()
+    cfg.scraper.strm_library_dir = str(root)
+    source = root / "旅行记录.strm"
+    source.write_text("http://localhost/example", encoding="utf-8")
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    client = TestClient(create_web_app(path))
+    headers = {"X-Access-Token":"test-token"}
+    assert client.get("/api/tasks/progress").status_code == 401
+    assert client.post("/api/tasks/nfo", headers=headers, json={}).status_code == 200
+    for _ in range(100):
+        data = client.get("/api/tasks/progress", headers=headers).json()
+        if not data["task"]["running"]:
+            break
+        time.sleep(.05)
+    assert data["task"]["last_result"]["ok"]
+    assert data["progress"]["total"] == data["progress"]["success"] == 1
+    assert data["progress"]["active"] == []
+    assert any(item.get("file") == str(source) for item in data["progress"]["items"])
+    assert source.with_suffix(".nfo").exists()

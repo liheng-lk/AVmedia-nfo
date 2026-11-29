@@ -252,7 +252,7 @@
     }
     .unknown-body { padding: 12px; }
     .unknown-title { font-size: 13px; font-weight: 500; margin-bottom: 8px; word-break: break-all; }
-    .log-container {
+    .log-container { white-space: pre-wrap; overflow-wrap: anywhere;
       background: #070a10;
       border: 1px solid var(--border);
       border-radius: var(--radius);
@@ -350,15 +350,22 @@
           <div class="btn-group">
             <button class="btn warning" onclick="runTask('/api/tasks/organize', {dry_run: true})">整理预览 (Dry-Run)</button>
             <button class="btn" onclick="runTask('/api/tasks/organize', {dry_run: false})">执行网盘整理</button>
-            <button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync', {full: false})">触发 TTD 增量</button>
+            <button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync', {full: false})">生成 STRM（TTD）</button>
+            <button class="btn secondary" onclick="runTask('/api/tasks/posters', {overwrite:false})">提取缺失海报</button>
+            <button class="btn secondary" onclick="runTask('/api/tasks/nfo', {overwrite:false})">生成缺失 NFO</button>
             <button class="btn" onclick="runTask('/api/tasks/scrape', {incremental: true})">增量刮削</button>
             <button class="btn secondary" onclick="runTask('/api/tasks/scrape', {incremental: false})">全量重刮</button>
             <button class="btn success" onclick="runTask('/api/tasks/pipeline', {})">完整流水线</button>
           </div>
+          <p class="hint" style="margin-top:10px">独立海报/NFO 任务默认跳过现有文件，不移动 STRM。TTD 仅显示其 API 能确认的进度。</p>
           <div id="taskStatus" class="task-status" style="display:none;">
             <div class="spinner"></div>
             <span id="taskStatusText">任务执行中...</span>
           </div>
+          <div id="taskProgress" style="margin-top:16px" aria-live="polite"><h2 id="progressPhase">暂无任务</h2><p id="progressMessage" class="hint"></p><progress id="progressBar" style="width:100%" max="100" value="0"></progress><p id="progressCounts" class="hint"></p><p id="activeFiles" style="white-space:pre-wrap;overflow-wrap:anywhere"></p><div id="progressStages" class="hint"></div></div>
+          <div style="margin-top:16px;display:flex;align-items:center;gap:10px"><h2>逐文件处理明细</h2><select id="progressFilter" style="width:auto" onchange="renderProgress(lastProgress)"><option value="all">全部</option><option value="error">仅失败</option><option value="skipped">仅跳过</option></select></div>
+          <div id="progressItems" style="max-height:360px;overflow:auto"></div>
+          <h2 style="margin-top:16px">实时日志（每 2 秒刷新）</h2><div id="liveTaskLog" class="log-container" style="height:280px">暂无日志</div>
           <pre id="taskResult" style="display:none; margin-top:12px; background:#070a10; padding:12px; border-radius:6px; font-size:12px; max-height:200px; overflow:auto;"></pre>
         </div>
       </div>
@@ -557,19 +564,6 @@
           ttd.innerHTML = '<div class="dot"></div>TTD 离线';
         }
 
-        const ts = document.getElementById('taskStatus');
-        const tr = document.getElementById('taskResult');
-        if (s.task.running) {
-          ts.style.display = 'flex';
-          document.getElementById('taskStatusText').textContent = '正在执行：' + s.task.current_task;
-        } else {
-          ts.style.display = 'none';
-          if (s.task.last_result) {
-            const lr = s.task.last_result;
-            tr.style.display = 'block';
-            tr.textContent = lr.ok ? JSON.stringify(lr.data, null, 2) : ('任务失败：' + (lr.error || '未知错误'));
-          }
-        }
       } catch (e) { console.warn(e); }
     }
 
@@ -580,7 +574,7 @@
       try {
         const res = await api(url, { method: 'POST', body: JSON.stringify(body) });
         showToast('已启动：' + (res.task || '任务'));
-        refreshStatus();
+        refreshStatus(); refreshTask();
       } catch (e) {
         showToast('启动失败：' + e.message);
       }
@@ -796,13 +790,61 @@
       pickerRequest++; el('dirPicker').close();
     }
 
-    async function loadLogs() {
+    let lastProgress = null, refreshingTask = false, refreshingLogs = false;
+    function renderProgress(p) {
+      if (!p) return;
+      lastProgress = p;
+      el('progressPhase').textContent = p.phase || '暂无任务';
+      el('progressMessage').textContent = p.message || '';
+      const bar = el('progressBar');
+      if (p.total === null && p.state === 'running') bar.removeAttribute('value');
+      else bar.value = p.total ? Math.min(100,100*p.processed/p.total) : 0;
+      el('progressCounts').textContent = '已处理 ' + p.processed + ' / ' + (p.total ?? '未知') + ' · 成功 ' + p.success + ' · 跳过 ' + p.skipped + ' · 失败 ' + p.errors;
+      el('activeFiles').textContent = (p.active || []).length ? '正在处理：\n' + p.active.join('\n') : '';
+      el('progressStages').textContent = (p.stages || []).filter(s=>s.phase !== '准备任务').map(s=>s.phase + '：' + s.processed + '/' + (s.total ?? '未知') + '，失败 ' + s.errors).join(' → ');
+      const list = el('progressItems'), filter = el('progressFilter').value;
+      list.replaceChildren();
+      for (const item of [...(p.items || [])].reverse()) {
+        if (filter !== 'all' && item.status !== filter) continue;
+        const row = document.createElement('div');
+        row.style.cssText='padding:9px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere;font-size:13px';
+        const status = {success:'成功',skipped:'跳过',error:'失败'}[item.status] || '';
+        row.textContent = '[' + item.time + '] ' + item.phase + ' ' + status + ' ' + (item.action || '') + ' ' + (item.file || '') + (item.target ? ' → ' + item.target : '') + (item.detail ? ' | ' + item.detail : '') + (item.poster ? ' | 海报：'+item.poster : '') + (item.nfo ? ' | NFO：'+item.nfo : '');
+        if (item.status === 'error') row.style.color='var(--danger)';
+        list.append(row);
+      }
+    }
+    async function refreshTask() {
+      if (refreshingTask) return;
+      refreshingTask = true;
       try {
-        const data = await api('/api/logs?limit=200');
-        const container = document.getElementById('logContainer');
-        container.textContent = (data.logs || []).join('\\n') || '暂无日志';
-        container.scrollTop = container.scrollHeight;
-      } catch (e) { console.warn(e); }
+        const s = await api('/api/tasks/progress');
+        renderProgress(s.progress);
+        el('taskStatus').style.display = s.task.running ? 'flex' : 'none';
+        el('taskStatusText').textContent = '正在执行：' + s.task.current_task;
+        document.querySelectorAll('#page-dashboard button[onclick^="runTask"]').forEach(b => b.disabled = s.task.running);
+        const tr = el('taskResult'), lr = s.task.last_result;
+        tr.style.display = lr ? 'block' : 'none';
+        tr.textContent = lr ? (lr.ok ? '任务结束' : '任务存在错误') + '\n' + (lr.data ? JSON.stringify(lr.data,null,2) : (lr.error || '')) : '';
+      } catch(e) { console.warn(e); }
+      finally { refreshingTask = false; }
+    }
+    async function loadLogs() {
+      if (refreshingLogs) return;
+      refreshingLogs = true;
+      try {
+        const data = await api('/api/logs?limit=300');
+        const text = (data.logs || []).map(x => typeof x === 'string' ? x : '['+x.timestamp+'] ['+x.level+'] '+x.message).join('\n') || '暂无日志';
+        for (const id of ['logContainer','liveTaskLog']) {
+          const container = el(id);
+          const atEnd = container.scrollHeight-container.scrollTop-container.clientHeight < 40;
+          if (container.textContent !== text) {
+            container.textContent = text;
+            if (atEnd) container.scrollTop = container.scrollHeight;
+          }
+        }
+      } catch(e) { console.warn(e); }
+      finally { refreshingLogs = false; }
     }
 
     function logout() {
@@ -812,6 +854,8 @@
     // Init
     refreshStatus();
     setInterval(refreshStatus, 8000);
+    refreshTask(); loadLogs();
+    setInterval(() => {refreshTask();loadLogs();}, 2000);
   </script>
 </body>
 </html>
