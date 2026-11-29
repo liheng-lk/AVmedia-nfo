@@ -122,6 +122,11 @@ scraper:
   crop_poster_from_fanart: true
   poster_aspect_ratio: 0.70
 
+  # 图片模糊选项（隐私保护）
+  enable_poster_blur: false
+  poster_blur_radius: 15   # 模糊半径（像素），值越大越模糊
+  blur_overwrite_original: false  # true=覆盖原 poster.jpg，false=额外生成 poster_blur.jpg
+
   # Emby NFO 标准配置
   nfo_title_template: "{code} {title}"
   nfo_lockdata: false
@@ -148,7 +153,10 @@ schedule:
   scrape_cron: "20 */2 * * *"
   web_host: "0.0.0.0"
   web_port: 8090
-  web_access_token: ""
+  # 单用户登录（管理员模式）
+  web_username: "admin"
+  web_password: ""          # 建议设置密码，留空则免密
+  web_access_token: ""      # 兼容旧版 Token（优先使用用户名密码）
   state_db_path: "/app/data/state.db"
   log_level: "INFO"
   log_file: "/app/logs/avmedia.log"
