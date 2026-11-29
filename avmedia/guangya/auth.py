@@ -114,6 +114,7 @@ class GuangyaAuthenticator:
                         device_id=str(traw.get("device_id") or self._generate_device_id()),
                         client_id=str(traw.get("client_id") or self.config.client_id or DEFAULT_CLIENT_ID),
                         user_id=str(traw.get("sub") or ""),
+                        nickname=str(traw.get("nickname") or traw.get("name") or ""),
                         phone=str(traw.get("phone_number") or self.config.phone_number),
                     )
             except Exception as exc:
@@ -152,6 +153,7 @@ class GuangyaAuthenticator:
                     "expires_in": max(0, exp_int - now_int),
                     "expires_at": exp_int,
                     "sub": self.creds.user_id,
+                    "nickname": self.creds.nickname,
                     "device_id": self.creds.device_id,
                     "phone_number": self.creds.phone,
                     "dt": "4",
@@ -202,11 +204,9 @@ class GuangyaAuthenticator:
         if phone:
             self.creds.phone = phone
 
-        # Best-effort fetch user profile
+        # Best-effort fetch user profile. A token refresh must not erase known identity.
         try:
-            me = self.get_user_info()
-            self.creds.user_id = str(me.get("sub") or me.get("user_id") or me.get("id") or "")
-            self.creds.nickname = str(me.get("name") or me.get("nickname") or "")
+            self.update_profile()
         except Exception as exc:
             logger.debug("Optional user_info fetch skipped: %s", exc)
 
@@ -245,6 +245,37 @@ class GuangyaAuthenticator:
             logger.info("Guangya access_token 即将过期或缺失，正在使用 refresh_token 自动续期...")
             self.refresh_access_token()
         return self.creds.access_token
+
+    def update_profile(self) -> GuangyaCredentials:
+        """Read real profile fields, including common nested response envelopes."""
+        data = self.get_user_info()
+        if not isinstance(data, dict):
+            raise GuangyaAuthError("光鸭用户资料响应格式异常")
+        if data.get("error") or data.get("success") is False:
+            raise GuangyaAuthError("光鸭用户资料接口返回失败")
+        candidates = [data]
+        for obj in candidates:
+            for key in ("data", "user", "profile", "userInfo", "user_info", "result"):
+                child = obj.get(key)
+                if isinstance(child, dict) and len(candidates) < 20:
+                    candidates.append(child)
+        for obj in reversed(candidates):
+            name = obj.get("nickname") or obj.get("nickName") or obj.get("displayName") or obj.get("display_name") or obj.get("name") or obj.get("username")
+            uid = obj.get("sub") or obj.get("user_id") or obj.get("userId") or obj.get("id")
+            phone = obj.get("phone_number") or obj.get("phoneNumber") or obj.get("phone")
+            if name and not self.creds.nickname:
+                self.creds.nickname = str(name)
+            if uid and not self.creds.user_id:
+                self.creds.user_id = str(uid)
+            if phone and not self.creds.phone:
+                self.creds.phone = str(phone)
+        # Prefer fresh, nonempty name over cached name when provided.
+        for obj in reversed(candidates):
+            name = obj.get("nickname") or obj.get("nickName") or obj.get("displayName") or obj.get("display_name") or obj.get("name") or obj.get("username")
+            if name:
+                self.creds.nickname = str(name)
+                break
+        return self.creds
 
     def get_user_info(self) -> Dict[str, Any]:
         """Fetch current logged-in user info from /v1/user/me."""

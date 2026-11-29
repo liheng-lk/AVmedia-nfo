@@ -23,6 +23,10 @@ jobs:
         run: |
           docker compose -f docker-compose.yml config --quiet
           docker compose -f docker-compose.standalone.yml config --quiet
+      - name: Validate console JavaScript
+        run: |
+          python3 -c 'from pathlib import Path; s=Path("avmedia/web/templates/index.html").read_text(); Path("/tmp/avmedia-ui.js").write_text(s.split("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/avmedia-ui.js
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

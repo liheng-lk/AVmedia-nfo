@@ -100,3 +100,90 @@ def test_web_api_fails_closed_when_no_admin_password_or_token(tmp_path: Path) ->
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/config").status_code == 503
     assert client.get("/login").status_code == 503
+
+
+def test_ui_settings_override_compose_integration_defaults(tmp_path, monkeypatch):
+    from avmedia.config import load_config
+    monkeypatch.setenv("AVMEDIA_TTD_URL", "http://compose:12366")
+    monkeypatch.setenv("AVMEDIA_STRM_DIR", "/media/default")
+    monkeypatch.setenv("AVMEDIA_EMBY_URL", "http://compose:8096")
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    client = TestClient(create_web_app(path))
+    headers = {"X-Access-Token": "test-token"}
+    data = client.get("/api/config", headers=headers).json()
+    assert data["tgtodrive"]["base_url"] == "http://compose:12366"
+    data["tgtodrive"]["base_url"] = "http://ttd:12366"
+    data["emby"]["server_url"] = "http://emby:8096"
+    data["scraper"]["strm_library_dir"] = str(tmp_path / "media")
+    data["organize"]["source_dirs"] = ["/源目录/子目录"]
+    data["organize"]["target_root_dir"] = "/整理目录"
+    assert client.put("/api/config", headers=headers, json=data).status_code == 200
+    saved = load_config(path)
+    assert saved.tgtodrive.base_url == "http://ttd:12366"
+    assert saved.emby.server_url == "http://emby:8096"
+    assert saved.scraper.strm_library_dir == saved.tgtodrive.strm_output_dir == str(tmp_path / "media")
+    assert saved.organize.source_dirs == ["/源目录/子目录"]
+    assert TestClient(create_web_app(path)).get("/api/config", headers=headers).json()["organize"]["target_root_dir"] == "/整理目录"
+
+
+def test_directory_browsers_are_authenticated_and_list_only_folders(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import avmedia.web.app as web
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    root = tmp_path / "media"
+    root.mkdir()
+    (root / "child").mkdir()
+    (root / "file.strm").touch()
+    (root / "escape").symlink_to(tmp_path, target_is_directory=True)
+    cfg.scraper.strm_library_dir = str(root)
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+
+    class FakeCloud:
+        auth = SimpleNamespace(creds=SimpleNamespace(is_configured=True))
+        def __init__(self, config): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def list_dir(self, parent_id):
+            assert parent_id == "123456"
+            return [SimpleNamespace(file_id="123457", name="子目录", is_dir=True),
+                    SimpleNamespace(file_id="123458", name="file.mp4", is_dir=False)]
+
+    monkeypatch.setattr(web, "GuangyaCloudService", FakeCloud)
+    client = TestClient(create_web_app(path))
+    headers = {"X-Access-Token": "test-token"}
+    assert client.get("/api/directories/cloud").status_code == 401
+    assert client.get("/api/directories/local").status_code == 401
+    assert client.get("/api/directories/cloud", params={"parent_id":"123456"}, headers=headers).json()["directories"] == [{"id":"123457","name":"子目录"}]
+    local = client.get("/api/directories/local", params={"path":str(root)}, headers=headers)
+    assert local.json()["directories"] == [{"path":str(root / "child"),"name":"child"}]
+    assert client.get("/api/directories/local", params={"path":str(tmp_path)}, headers=headers).status_code == 403
+    assert client.get("/api/directories/local", params={"path":str(root / "escape")}, headers=headers).status_code == 403
+
+
+def test_profile_nested_fields_and_emby_test(tmp_path, monkeypatch):
+    import httpx
+    import avmedia.web.app as web
+    from avmedia.guangya.auth import GuangyaAuthenticator
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.guangya.auth_file = str(tmp_path / "auth.json")
+    cfg.guangya.access_token = "fake"
+    cfg.emby.api_key = "fake-emby"
+    path = tmp_path / "config.yaml"
+    save_config(cfg, path)
+    monkeypatch.setattr(GuangyaAuthenticator, "get_user_info", lambda self: {"data":{"user":{"nickName":"测试昵称","userId":"123"}}})
+    def fake_get(url, **kw):
+        assert url.endswith("/emby/Library/VirtualFolders")
+        assert kw["headers"]["X-Emby-Token"] == "fake-emby"
+        return httpx.Response(200, json=[{"ItemId":"11","Name":"媒体库"}])
+    monkeypatch.setattr(web.httpx, "get", fake_get)
+    client = TestClient(create_web_app(path))
+    headers = {"X-Access-Token": "test-token"}
+    assert client.get("/api/auth/profile", headers=headers).json()["nickname"] == "测试昵称"
+    assert client.post("/api/connections/test/emby", headers=headers).json()["libraries"] == [{"id":"11","name":"媒体库"}]
+    assert client.post("/api/connections/test/emby").status_code == 401

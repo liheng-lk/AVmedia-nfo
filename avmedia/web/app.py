@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
+import httpx
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
+from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from avmedia.config import AppConfig, load_config, resolve_config_path, save_config
@@ -70,6 +73,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     """Create FastAPI web console bound to `config_path`."""
     cfg_file = resolve_config_path(config_path)
     task_lock = Lock()
+    qr_sessions: Dict[str, tuple[str, float]] = {}
+    qr_lock = Lock()
     task_state: Dict[str, Any] = {
         "running": False,
         "current_task": "",
@@ -170,7 +175,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         finally:
             auth.close()
 
-        with TgtoDriveClient(cfg.tgtodrive) as ttd:
+        # Status polling must not repeatedly mint OpenAPI tokens.
+        with TgtoDriveClient(cfg.tgtodrive.model_copy(update={"web_password": "", "openapi_token": ""})) as ttd:
             ttd_health = ttd.check_health()
 
         return {
@@ -189,6 +195,14 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         auth = GuangyaAuthenticator(cfg.guangya)
         try:
             session = auth.qrcode_start()
+            with qr_lock:
+                now = time.monotonic()
+                for key in list(qr_sessions):
+                    if qr_sessions[key][1] <= now:
+                        qr_sessions.pop(key, None)
+                if len(qr_sessions) >= 100:
+                    qr_sessions.pop(next(iter(qr_sessions)))
+                qr_sessions[session["device_code"]] = (auth.creds.device_id, now + session["expires_in"])
             return {
                 "device_code": session["device_code"],
                 "qr_image_data_url": session["qr_image_data_url"],
@@ -206,7 +220,16 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         cfg = get_cfg()
         auth = GuangyaAuthenticator(cfg.guangya)
         try:
-            return auth.qrcode_poll(req.device_code)
+            with qr_lock:
+                session = qr_sessions.get(req.device_code)
+            if not session or session[1] <= time.monotonic():
+                return {"status": "expired"}
+            auth.creds.device_id = session[0]
+            result = auth.qrcode_poll(req.device_code)
+            if result.get("status") != "pending":
+                with qr_lock:
+                    qr_sessions.pop(req.device_code, None)
+            return result
         except GuangyaAuthError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
@@ -252,6 +275,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         cfg = get_cfg()
         auth = GuangyaAuthenticator(cfg.guangya)
         try:
+            # Do not retain the previous account profile when importing new credentials.
+            auth.creds.nickname = auth.creds.user_id = auth.creds.phone = ""
             if req.access_token.strip():
                 auth.creds.access_token = req.access_token.strip().removeprefix("Bearer ").strip()
             if req.refresh_token.strip():
@@ -277,11 +302,108 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def update_config_api(payload: Dict[str, Any]) -> Dict[str, Any]:
         try:
             validated = AppConfig.model_validate(payload)
+            validated.ui_managed_settings = True
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
+        # The local STRM library and TTD output must be the same mounted directory.
+        validated.tgtodrive.strm_output_dir = validated.scraper.strm_library_dir
         save_config(validated, cfg_file)
         logger.info("已通过 Web 控制台保存配置文件: %s", cfg_file)
         return {"saved": True, "config": validated.model_dump(mode="json")}
+
+    @app.get("/api/auth/profile", dependencies=[Depends(verify_token)])
+    def auth_profile() -> Dict[str, Any]:
+        auth = GuangyaAuthenticator(get_cfg().guangya)
+        try:
+            auth.ensure_valid_token()
+            auth.update_profile()
+            auth.save_credentials()
+            return {"ok": True, "nickname": auth.creds.nickname, "user_id": auth.creds.user_id, "phone": auth.creds.phone}
+        except Exception as exc:
+            logger.warning("光鸭用户资料查询失败: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="无法获取光鸭账号资料，请确认登录有效或重新登录") from exc
+        finally:
+            auth.close()
+
+    @app.get("/api/directories/cloud", dependencies=[Depends(verify_token)])
+    def cloud_directories(parent_id: str = "") -> Dict[str, Any]:
+        if parent_id and not parent_id.isdigit():
+            raise HTTPException(status_code=400, detail="目录 ID 无效")
+        try:
+            with GuangyaCloudService(get_cfg().guangya) as cloud:
+                if not cloud.auth.creds.is_configured:
+                    raise HTTPException(status_code=400, detail="请先登录光鸭网盘")
+                entries = cloud.list_dir(parent_id)
+            return {"parent_id": parent_id, "directories": [
+                {"id": item.file_id, "name": item.name} for item in entries if item.is_dir
+            ]}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("光鸭目录读取失败: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="网盘目录读取失败，请检查光鸭登录和网络") from exc
+
+    @app.get("/api/directories/local", dependencies=[Depends(verify_token)])
+    def local_directories(path: str = "") -> Dict[str, Any]:
+        # Browse only the mounted media tree, plus an explicitly configured external root.
+        configured = Path(get_cfg().scraper.strm_library_dir).resolve()
+        roots = [root for root in (Path("/media").resolve(), configured) if root.is_dir()]
+        if not roots:
+            raise HTTPException(status_code=404, detail="媒体挂载目录不存在，请检查 Compose volumes")
+        if not path:
+            return {"path": "", "directories": [{"path": str(root), "name": str(root)} for root in dict.fromkeys(roots)]}
+        target = Path(path).resolve()
+        if not any(target.is_relative_to(root) for root in roots):
+            raise HTTPException(status_code=403, detail="只能浏览媒体挂载目录")
+        if not target.is_dir():
+            raise HTTPException(status_code=404, detail="目录不存在")
+        try:
+            entries = [{"path": str(child.resolve()), "name": child.name}
+                       for child in sorted(target.iterdir(), key=lambda item: item.name.casefold())
+                       if child.is_dir() and any(child.resolve().is_relative_to(root) for root in roots)]
+        except OSError as exc:
+            raise HTTPException(status_code=403, detail="无法读取目录") from exc
+        return {"path": str(target), "directories": entries}
+
+    @app.post("/api/connections/test/{service}", dependencies=[Depends(verify_token)])
+    def test_connection(service: str) -> Dict[str, Any]:
+        cfg = get_cfg()
+        try:
+            if service == "guangya":
+                profile = auth_profile()
+                with GuangyaCloudService(cfg.guangya) as cloud:
+                    count = len(cloud.list_dir(""))
+                return {"ok": True, "message": "光鸭登录及目录读取正常", "profile": profile, "entries": count}
+            if service == "ttd":
+                with TgtoDriveClient(cfg.tgtodrive) as ttd:
+                    return ttd.test_connection()
+            if service == "emby":
+                if not cfg.emby.api_key:
+                    return {"ok": False, "message": "请填写 Emby API Key"}
+                base = cfg.emby.server_url.rstrip("/")
+                response = httpx.get(base + "/emby/Library/VirtualFolders", headers={"X-Emby-Token": cfg.emby.api_key}, timeout=10.0, follow_redirects=False)
+                if response.status_code != 200:
+                    return {"ok": False, "message": f"Emby API 返回 HTTP {response.status_code}"}
+                data = response.json()
+                if not isinstance(data, list):
+                    return {"ok": False, "message": "Emby 媒体库响应格式异常"}
+                return {"ok": True, "message": "Emby API 验证成功", "libraries": [
+                    {"id": str(item.get("ItemId") or ""), "name": str(item.get("Name") or "")}
+                    for item in data if isinstance(item, dict)
+                ]}
+            if service == "strm":
+                root = Path(cfg.scraper.strm_library_dir)
+                if not root.is_dir():
+                    return {"ok": False, "message": "STRM 目录不存在，请检查挂载"}
+                import os
+                writable = os.access(root, os.R_OK | os.W_OK | os.X_OK)
+                return {"ok": writable, "message": "目录可读写" if writable else "目录权限不足", "path": str(root)}
+            raise HTTPException(status_code=404, detail="未知连接类型")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("连接测试失败 (%s): %s", service, type(exc).__name__)
+            return {"ok": False, "message": f"{service} 连接测试失败，请检查地址、凭据和网络"}
 
     # ------------------------------------------------------------------
     # Stage 1 / 2 / 3 Pipeline Runners

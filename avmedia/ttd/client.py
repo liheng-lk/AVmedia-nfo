@@ -121,6 +121,26 @@ class TgtoDriveClient:
                 "error": str(exc),
             }
 
+    def test_connection(self) -> Dict[str, Any]:
+        """Verify actual read-only API access without creating new OpenAPI tokens."""
+        headers = {"Accept": "application/json"}
+        if self._bearer_token:
+            headers["Authorization"] = f"Bearer {self._bearer_token}"
+        elif self._login_web_session():
+            headers["Origin"] = self.base_url
+            headers["Referer"] = self.base_url + "/"
+        else:
+            return {"ok": False, "message": "TTD 登录失败，请检查账号密码或 OpenAPI Token"}
+        try:
+            response = self._http.get(f"{self.base_url}/api/guangya/token/status", headers=headers, timeout=10.0)
+            data = response.json()
+            if response.status_code != 200 or not isinstance(data, dict) or not data.get("success"):
+                return {"ok": False, "message": f"TTD API 验证失败 (HTTP {response.status_code})"}
+            status = data.get("status") or {}
+            return {"ok": True, "message": "TTD API 验证成功", "guangya_logged_in": bool(status.get("has_access_token") or status.get("has_refresh_token"))}
+        except Exception:
+            return {"ok": False, "message": "TTD API 连接失败"}
+
     def _login_web_session(self) -> bool:
         """Authenticate session cookie via `POST /api/login` using configured Web credentials."""
         if self._logged_in_session:

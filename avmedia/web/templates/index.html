@@ -281,8 +281,16 @@
     .qr-box { text-align: center; margin-top: 16px; }
     .qr-box img { width: 180px; height: 180px; border-radius: 8px; background: white; padding: 8px; }
     @media (max-width: 768px) {
-      .sidebar { display: none; }
+      body { flex-direction: column; }
+      .sidebar { width: 100%; border-right: 0; }
+      .sidebar-header, .sidebar-footer .user-info { display: none; }
+      .nav { display: flex; overflow-x: auto; padding: 4px; }
+      .nav-item { white-space: nowrap; }
+      .sidebar-footer { display: none; }
       .main { width: 100%; }
+      .content { padding: 12px; }
+      .topbar { padding: 0 12px; }
+      .form-grid { grid-template-columns: minmax(0, 1fr); }
     }
   </style>
 </head>
@@ -357,6 +365,7 @@
 
       <!-- Auth -->
       <div id="page-auth" class="page">
+        <div class="card"><h2>当前光鸭账号</h2><p id="gyProfile" class="hint">尚未验证账号</p><button class="btn secondary" onclick="refreshProfile()">刷新账号资料</button></div>
         <div class="form-grid">
           <div class="card">
             <h2>扫码登录</h2>
@@ -385,8 +394,8 @@
         <div class="card">
           <h2>手动导入 Token</h2>
           <div class="form-grid">
-            <div class="form-group"><label>access_token</label><input id="manualAccess" type="text" /></div>
-            <div class="form-group"><label>refresh_token</label><input id="manualRefresh" type="text" placeholder="支持自动续期" /></div>
+            <div class="form-group"><label>access_token</label><input id="manualAccess" type="password" /></div>
+            <div class="form-group"><label>refresh_token</label><input id="manualRefresh" type="password" placeholder="支持自动续期" /></div>
           </div>
           <button class="btn secondary" onclick="saveManualToken()">保存</button>
         </div>
@@ -408,21 +417,53 @@
 
       <!-- Config -->
       <div id="page-config" class="page">
-        <div class="card">
-          <h2>核心参数</h2>
-          <div class="form-grid" id="configForm">
-            <!-- filled by JS -->
-          </div>
-          <div style="margin-top:16px;">
-            <label style="font-size:12px; color:var(--text-muted); display:block; margin-bottom:6px;">完整配置 (JSON)</label>
-            <textarea id="cfgRawJson" rows="16"></textarea>
-          </div>
-          <div class="btn-group" style="margin-top:16px;">
-            <button class="btn" onclick="saveConfigFromForm()">保存配置</button>
-            <button class="btn secondary" onclick="loadConfig()">重新加载</button>
-          </div>
+        <div class="card"><h2>光鸭网盘</h2><p class="hint">登录凭据通过光鸭登录页管理；客户端 ID 和默认手机号可在这里保存。</p>
+          <div class="form-grid">
+            <div class="form-group"><label>客户端 ID</label><input id="cfgGyClient"></div>
+            <div class="form-group"><label>默认手机号</label><input id="cfgGyPhone"></div>
+          </div><button class="btn secondary" onclick="testService('guangya')">保存并测试光鸭</button>
         </div>
+        <div class="card"><h2>网盘整理</h2><p class="hint">选择已存在的网盘文件夹，可添加多个源目录；目标目录只选一个。不要选择相同目录。</p>
+          <div class="form-group"><label>源目录（每行一个路径或目录 ID）</label><textarea id="cfgSources" rows="4"></textarea></div>
+          <button class="btn secondary" onclick="openPicker('sources')">选择 / 添加源目录</button>
+          <div class="form-group"><label>整理目标目录</label><input id="cfgTarget"></div>
+          <button class="btn secondary" onclick="openPicker('target')">选择整理目录</button>
+          <div class="form-grid"><div class="form-group"><label>整理预览模式</label><select id="cfgDry"><option value="true">开启</option><option value="false">关闭</option></select></div>
+          <div class="form-group"><label>最小视频大小 (MB)</label><input id="cfgMinSize" type="number" min="0"></div></div>
+        </div>
+        <div class="card"><h2>本地 STRM 媒体库</h2><p class="hint">选择容器内已挂载的目录，不是 NAS 宿主机路径。TTD 输出与本地扫描共用此目录。</p>
+          <div class="form-group"><label>STRM 目录</label><input id="cfgStrm"></div>
+          <button class="btn secondary" onclick="openPicker('strm')">选择 STRM 目录</button>
+          <button class="btn secondary" onclick="testService('strm')">保存并检查目录</button>
+        </div>
+        <div class="card"><h2>TgtoDrive 配置</h2><div class="form-grid">
+          <div class="form-group"><label>服务地址</label><input id="cfgTtdUrl" type="url"></div>
+          <div class="form-group"><label>登录账号</label><input id="cfgTtdUser"></div>
+          <div class="form-group"><label>登录密码</label><input id="cfgTtdPassword" type="password" autocomplete="new-password"></div>
+          <div class="form-group"><label>OpenAPI Token（可选）</label><input id="cfgTtdToken" type="password" autocomplete="off"></div>
+          <div class="form-group"><label>TTD 容器 STRM 路径</label><input id="cfgTtdStrm"></div>
+          <div class="form-group"><label>STRM 来源名称</label><input id="cfgTtdSource"></div>
+        </div><button class="btn secondary" onclick="testService('ttd')">保存并测试 TTD</button></div>
+        <div class="card"><h2>Emby 配置</h2><div class="form-grid">
+          <div class="form-group"><label>服务地址</label><input id="cfgEmbyUrl" type="url"></div>
+          <div class="form-group"><label>API Key</label><input id="cfgEmbyKey" type="password" autocomplete="off"></div>
+          <div class="form-group"><label>刮削后刷新媒体库</label><select id="cfgEmbyEnabled"><option value="true">开启</option><option value="false">关闭</option></select></div>
+          <div class="form-group"><label>媒体库 ID（留空刷新全部）</label><input id="cfgEmbyLibrary" list="embyLibraries"><datalist id="embyLibraries"></datalist></div>
+        </div><button class="btn secondary" onclick="testService('emby')">保存并测试 / 获取媒体库</button></div>
+        <div class="card"><h2>刮削配置</h2><div class="form-grid">
+          <div class="form-group"><label>并发数</label><input id="cfgWorkers" type="number" min="1"></div>
+          <div class="form-group"><label>代理地址</label><input id="cfgProxy"></div>
+        </div><p id="configResult" class="hint" role="status"></p><div class="btn-group">
+          <button class="btn" onclick="saveConfigFromForm()">保存配置</button>
+          <button class="btn secondary" onclick="loadConfig()">重新加载</button>
+        </div></div>
       </div>
+
+      <dialog id="dirPicker" style="background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:18px;width:min(600px,90vw);margin:auto">
+        <h2>选择目录</h2><p id="pickerPath" class="hint"></p><div id="pickerList" style="max-height:48vh;overflow:auto"></div>
+        <p id="pickerError" class="hint" role="status"></p>
+        <div class="btn-group"><button class="btn secondary" onclick="pickerBack()">上一级</button><button id="pickerSelect" class="btn" onclick="chooseDirectory()">选择当前目录</button><button class="btn secondary" onclick="document.getElementById('dirPicker').close()">取消</button></div>
+      </dialog>
 
       <!-- Logs -->
       <div id="page-logs" class="page">
@@ -467,6 +508,7 @@
       document.getElementById('pageTitle').textContent = titles[name];
       if (name === 'unknowns') loadUnknowns();
       if (name === 'config') loadConfig();
+      if (name === 'auth') refreshProfile();
       if (name === 'logs') loadLogs();
     }
 
@@ -497,10 +539,13 @@
         const gy = document.getElementById('gyStatus');
         if (s.guangya.configured) {
           gy.className = 'status-pill ok';
-          gy.innerHTML = '<div class="dot"></div>光鸭已登录';
+          gy.replaceChildren(Object.assign(document.createElement('div'), {className:'dot'}), document.createTextNode('光鸭：' + (s.guangya.nickname || s.guangya.user_id || '凭据已保存')));
+          if (!document.getElementById('gyProfile').dataset.verified) document.getElementById('gyProfile').textContent = s.guangya.nickname || s.guangya.user_id || '凭据已保存，点击刷新账号资料验证';
         } else {
           gy.className = 'status-pill warn';
           gy.innerHTML = '<div class="dot"></div>光鸭未登录';
+          document.getElementById('gyProfile').textContent = '未登录';
+          delete document.getElementById('gyProfile').dataset.verified;
         }
 
         const ttd = document.getElementById('ttdStatus');
@@ -521,16 +566,17 @@
           ts.style.display = 'none';
           if (s.task.last_result) {
             const lr = s.task.last_result;
-            if (lr.data) {
-              tr.style.display = 'block';
-              tr.textContent = JSON.stringify(lr.data, null, 2);
-            }
+            tr.style.display = 'block';
+            tr.textContent = lr.ok ? JSON.stringify(lr.data, null, 2) : ('任务失败：' + (lr.error || '未知错误'));
           }
         }
       } catch (e) { console.warn(e); }
     }
 
     async function runTask(url, body) {
+      if ((url.endsWith('/organize') && body.dry_run === false) || url.endsWith('/pipeline')) {
+        if (!confirm('此操作可能移动网盘文件并将小文件放入回收站。确认执行？')) return;
+      }
       try {
         const res = await api(url, { method: 'POST', body: JSON.stringify(body) });
         showToast('已启动：' + (res.task || '任务'));
@@ -555,7 +601,8 @@
             });
             if (p.status === 'authorized') {
               clearInterval(qrTimer);
-              document.getElementById('qrStatus').textContent = '登录成功';
+              document.getElementById('qrStatus').textContent = '登录成功：' + (p.nickname || p.user_id || '账号资料待验证');
+              refreshProfile();
               showToast('光鸭登录成功');
               refreshStatus();
             } else if (p.status !== 'pending') {
@@ -593,6 +640,7 @@
           })
         });
         showToast('短信登录成功');
+        refreshProfile();
         refreshStatus();
       } catch (e) { showToast(e.message); }
     }
@@ -606,7 +654,10 @@
             refresh_token: document.getElementById('manualRefresh').value.trim()
           })
         });
+        document.getElementById('manualAccess').value = '';
+        document.getElementById('manualRefresh').value = '';
         showToast('Token 已保存');
+        refreshProfile();
         refreshStatus();
       } catch (e) { showToast(e.message); }
     }
@@ -645,22 +696,103 @@
       } catch (e) { showToast(e.message); }
     }
 
+    const fields = {
+      cfgGyClient: ['guangya','client_id'], cfgGyPhone: ['guangya','phone_number'],
+      cfgTarget: ['organize','target_root_dir'], cfgDry: ['organize','dry_run','bool'],
+      cfgMinSize: ['organize','min_video_size_mb','number'], cfgStrm: ['scraper','strm_library_dir'],
+      cfgTtdUrl: ['tgtodrive','base_url'], cfgTtdUser: ['tgtodrive','web_username'],
+      cfgTtdPassword: ['tgtodrive','web_password'], cfgTtdToken: ['tgtodrive','openapi_token'],
+      cfgTtdStrm: ['tgtodrive','container_strm_dir'], cfgTtdSource: ['tgtodrive','strm_source_name'],
+      cfgEmbyUrl: ['emby','server_url'], cfgEmbyKey: ['emby','api_key'],
+      cfgEmbyEnabled: ['emby','enabled','bool'], cfgEmbyLibrary: ['emby','library_id'],
+      cfgWorkers: ['scraper','max_workers','number'], cfgProxy: ['scraper','proxy']
+    };
+    const el = id => document.getElementById(id);
+    async function refreshProfile() {
+      try {
+        const p = await api('/api/auth/profile');
+        el('gyProfile').textContent = (p.nickname || '未返回昵称') + (p.user_id ? ' · ID: ' + p.user_id : '') + (p.phone ? ' · ' + p.phone : '');
+        el('gyProfile').dataset.verified = 'true';
+        refreshStatus();
+      } catch(e) { el('gyProfile').textContent = e.message; el('gyProfile').dataset.verified = 'true'; }
+    }
     async function loadConfig() {
       try {
         currentCfg = await api('/api/config');
-        document.getElementById('cfgRawJson').value = JSON.stringify(currentCfg, null, 2);
-        // Simple form fields can be extended here
-      } catch (e) { console.warn(e); }
+        for (const [id,[section,key]] of Object.entries(fields)) el(id).value = String(currentCfg[section][key] ?? '');
+        el('cfgSources').value = (currentCfg.organize.source_dirs || []).join('\n');
+      } catch (e) { showToast('配置加载失败：' + e.message); }
     }
-
     async function saveConfigFromForm() {
       try {
-        const raw = document.getElementById('cfgRawJson').value;
-        const payload = JSON.parse(raw);
-        await api('/api/config', { method: 'PUT', body: JSON.stringify(payload) });
+        if (!currentCfg) throw new Error('请先加载配置');
+        const payload = JSON.parse(JSON.stringify(currentCfg));
+        for (const [id,[section,key,type]] of Object.entries(fields)) {
+          const raw = el(id).value;
+          if (type === 'number' && (raw === '' || !Number.isFinite(Number(raw)))) throw new Error('数字参数不正确');
+          payload[section][key] = type === 'bool' ? raw === 'true' : type === 'number' ? Number(raw) : raw;
+        }
+        payload.organize.source_dirs = [...new Set(el('cfgSources').value.split('\n').map(x => x.trim()).filter(Boolean))];
+        if (payload.organize.source_dirs.includes(payload.organize.target_root_dir)) throw new Error('源目录与整理目标不能相同');
+        payload.tgtodrive.strm_output_dir = payload.scraper.strm_library_dir;
+        const res = await api('/api/config', {method:'PUT',body:JSON.stringify(payload)});
+        currentCfg = res.config;
+        el('configResult').textContent = '配置已保存';
         showToast('配置已保存');
-        loadConfig();
-      } catch (e) { showToast('保存失败：' + e.message); }
+        return true;
+      } catch(e) { el('configResult').textContent = '保存失败：' + e.message; showToast('保存失败：' + e.message); return false; }
+    }
+    async function testService(service) {
+      if (!await saveConfigFromForm()) return;
+      try {
+        el('configResult').textContent = '正在测试 ' + service + '…';
+        const res = await api('/api/connections/test/' + service, {method:'POST',body:'{}'});
+        el('configResult').textContent = (res.ok ? '成功：' : '失败：') + res.message;
+        showToast(el('configResult').textContent);
+        if (service === 'emby' && res.ok) {
+          el('embyLibraries').replaceChildren();
+          for (const lib of res.libraries || []) {
+            const opt = document.createElement('option'); opt.value = lib.id; opt.label = lib.name; el('embyLibraries').append(opt);
+          }
+        }
+        if (service === 'guangya' && res.ok) refreshProfile();
+      } catch(e) { el('configResult').textContent = e.message; showToast(e.message); }
+    }
+    let pickerMode = '', pickerStack = [], pickerRequest = 0;
+    async function openPicker(mode) {
+      pickerMode = mode; pickerStack = [{id:'', name:'根目录'}];
+      el('dirPicker').showModal(); await renderPicker();
+    }
+    async function renderPicker() {
+      const request = ++pickerRequest;
+      const here = pickerStack[pickerStack.length-1];
+      el('pickerPath').textContent = pickerStack.map(x=>x.name).join(' / ');
+      el('pickerSelect').disabled = !here.id;
+      el('pickerError').textContent = '正在读取…'; el('pickerList').replaceChildren();
+      try {
+        const url = pickerMode === 'strm' ? '/api/directories/local?path=' : '/api/directories/cloud?parent_id=';
+        const data = await api(url + encodeURIComponent(here.id));
+        if (request !== pickerRequest) return;
+        el('pickerError').textContent = data.directories.length ? '' : '没有子目录，可选择当前目录';
+        for (const dir of data.directories) {
+          const btn = document.createElement('button'); btn.className='btn secondary'; btn.style.cssText='display:block;width:100%;text-align:left;margin:6px 0';
+          btn.textContent = '📁 ' + dir.name;
+          btn.onclick = () => {pickerStack.push({id:dir.path || dir.id,name:dir.name}); renderPicker();};
+          el('pickerList').append(btn);
+        }
+      } catch(e) { if(request === pickerRequest) el('pickerError').textContent = e.message; }
+    }
+    function pickerBack() { if(pickerStack.length > 1) {pickerStack.pop();renderPicker();} }
+    function chooseDirectory() {
+      const here = pickerStack[pickerStack.length-1]; if(!here.id) return;
+      // Store absolute cloud paths, not labels alone, to support arbitrary nested folders.
+      const value = pickerMode === 'strm' ? here.id : '/' + pickerStack.slice(1).map(x=>x.name).join('/');
+      if (pickerMode === 'sources') {
+        const values = el('cfgSources').value.split('\n').map(x=>x.trim()).filter(Boolean);
+        el('cfgSources').value = [...new Set([...values,value])].join('\n');
+      } else if (pickerMode === 'target') el('cfgTarget').value = value;
+      else el('cfgStrm').value = value;
+      pickerRequest++; el('dirPicker').close();
     }
 
     async function loadLogs() {

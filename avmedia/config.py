@@ -302,6 +302,7 @@ class ScheduleConfig(BaseModel):
 class AppConfig(BaseModel):
     """顶层完整应用配置."""
 
+    ui_managed_settings: bool = False  # Once saved in WebUI, integration settings take precedence over Compose defaults.
     guangya: GuangyaConfig = Field(default_factory=GuangyaConfig)
     organize: CloudOrganizeConfig = Field(default_factory=CloudOrganizeConfig)
     tgtodrive: TgtoDriveConfig = Field(default_factory=TgtoDriveConfig)
@@ -336,22 +337,23 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         cfg = AppConfig.model_validate(raw)
 
     # Allow convenient environment variable overrides in Docker
-    if os.environ.get("AVMEDIA_STRM_DIR"):
-        strm_dir = os.environ["AVMEDIA_STRM_DIR"]
-        cfg.scraper.strm_library_dir = strm_dir
-        cfg.tgtodrive.strm_output_dir = strm_dir
-    if os.environ.get("AVMEDIA_TTD_URL"):
-        cfg.tgtodrive.base_url = os.environ["AVMEDIA_TTD_URL"]
-    if os.environ.get("AVMEDIA_TTD_USER"):
-        cfg.tgtodrive.web_username = os.environ["AVMEDIA_TTD_USER"]
-    if os.environ.get("AVMEDIA_TTD_PASSWORD"):
-        cfg.tgtodrive.web_password = os.environ["AVMEDIA_TTD_PASSWORD"]
-    if os.environ.get("AVMEDIA_EMBY_URL"):
-        cfg.emby.server_url = os.environ["AVMEDIA_EMBY_URL"]
-    if os.environ.get("AVMEDIA_EMBY_API_KEY"):
-        cfg.emby.api_key = os.environ["AVMEDIA_EMBY_API_KEY"]
-    if os.environ.get("AVMEDIA_PROXY"):
-        cfg.scraper.proxy = os.environ["AVMEDIA_PROXY"]
+    if not cfg.ui_managed_settings:
+        if os.environ.get("AVMEDIA_STRM_DIR"):
+            strm_dir = os.environ["AVMEDIA_STRM_DIR"]
+            cfg.scraper.strm_library_dir = strm_dir
+            cfg.tgtodrive.strm_output_dir = strm_dir
+        if os.environ.get("AVMEDIA_TTD_URL"):
+            cfg.tgtodrive.base_url = os.environ["AVMEDIA_TTD_URL"]
+        if os.environ.get("AVMEDIA_TTD_USER"):
+            cfg.tgtodrive.web_username = os.environ["AVMEDIA_TTD_USER"]
+        if os.environ.get("AVMEDIA_TTD_PASSWORD"):
+            cfg.tgtodrive.web_password = os.environ["AVMEDIA_TTD_PASSWORD"]
+        if os.environ.get("AVMEDIA_EMBY_URL"):
+            cfg.emby.server_url = os.environ["AVMEDIA_EMBY_URL"]
+        if os.environ.get("AVMEDIA_EMBY_API_KEY"):
+            cfg.emby.api_key = os.environ["AVMEDIA_EMBY_API_KEY"]
+        if os.environ.get("AVMEDIA_PROXY"):
+            cfg.scraper.proxy = os.environ["AVMEDIA_PROXY"]
     if os.environ.get("AVMEDIA_WEB_USER"):
         cfg.schedule.web_username = os.environ["AVMEDIA_WEB_USER"]
     if os.environ.get("AVMEDIA_WEB_PASSWORD"):
