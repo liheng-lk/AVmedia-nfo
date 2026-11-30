@@ -163,10 +163,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             try:
                 res = job_fn()
                 def has_errors(value):
-                    return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or value.get("emby_refresh_failed") is True or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape")))
+                    return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or value.get("emby_refresh_failed") is True or value.get("emby_refreshed") is False and "ttd_sync" in value or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape", "mdcz", "uncoded")))
                 failed = has_errors(res)
                 task_state["last_result"] = {"task": task_name, "ok": not failed, "data": res}
-                pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False)
+                pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False or (res.get("mdcz") or {}).get("confirmed") is False)
                 progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished",
                               detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
                 logger.info("[任务] 结束：%s", task_name)
