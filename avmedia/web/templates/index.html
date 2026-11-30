@@ -44,7 +44,7 @@ a{color:inherit;text-decoration:none}
 .breadcrumb{font-size:12px;color:var(--muted);letter-spacing:.04em}
 .breadcrumb strong{color:var(--text);font-weight:650}
 .top-right{display:flex;align-items:center;gap:9px}
-.top-service{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:999px;padding:6px 10px;font-size:11px;color:var(--muted);background:rgba(255,255,255,.02)}
+.top-service{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:999px;padding:6px 10px;font-size:11px;color:var(--muted);background:rgba(255,255,255,.02);white-space:nowrap;flex:none}
 .dot{width:6px;height:6px;border-radius:50%;background:#637789;box-shadow:0 0 0 3px rgba(99,119,137,.12)}
 .dot.ok{background:var(--good);box-shadow:0 0 0 3px rgba(110,213,164,.12)}
 .dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(243,189,112,.12)}
@@ -174,6 +174,9 @@ a{color:inherit;text-decoration:none}
 .settings-card .desc{font-size:10px;color:var(--muted);margin:0 0 15px}
 .settings-card .field{margin-bottom:12px}
 .settings-card .field:last-child{margin-bottom:0}
+.automation-settings{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:22px;align-items:start}
+.automation-settings h3,.automation-settings>.desc{grid-column:1/-1}
+.automation-settings>.field:first-of-type{grid-column:1/-1}
 .settings-card .field-grid{grid-template-columns:1fr 1fr}
 .settings-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:18px;padding-top:15px;border-top:1px solid var(--line)}
 .status-message{font-size:10px;color:var(--muted);min-height:16px;margin-top:8px}
@@ -208,7 +211,7 @@ body.light .run-item{background:#fff;color:var(--text)}
 body.light pre.json-view{background:#f5f8fa;color:#405663}
 @media(max-width:1180px){.work-grid{grid-template-columns:minmax(0,1fr)}.side-column{grid-template-columns:repeat(2,minmax(0,1fr))}.side-column .panel:last-child{grid-column:1/-1}}
 @media(max-width:900px){.shell{grid-template-columns:74px minmax(0,1fr)}.sidebar{padding:20px 10px}.brand{justify-content:center;padding:0 0 28px}.brand-copy,.nav-caption,.nav-label,.nav-note,.sidebar-bottom .side-status,.user-meta,.logout{display:none}.nav button{justify-content:center;padding:12px 8px}.nav-icon{font-size:18px}.side-user{justify-content:center;padding:12px 0 0}.hero{align-items:flex-start;flex-direction:column}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.task-layout{grid-template-columns:1fr}}
-@media(max-width:620px){.shell{grid-template-columns:1fr}.sidebar{position:fixed;top:auto;bottom:0;left:0;right:0;width:100%;height:64px;padding:7px 10px;border-right:0;border-top:1px solid var(--line);background:rgba(9,15,22,.95)}.brand,.sidebar-bottom{display:none}.nav{display:flex;justify-content:space-around;gap:2px}.nav-caption{display:none}.nav button{flex:1;display:flex;flex-direction:column;gap:2px;padding:5px 2px;border-radius:9px}.nav-icon{font-size:15px;width:auto;height:18px}.nav-label{display:block;font-size:9px}.main{padding-bottom:62px}.topbar{height:58px;padding:0 16px}.top-service{padding:5px 7px;font-size:9px}.top-service:nth-child(3){display:none}.content{padding:18px 14px 28px}.hero{padding:22px 19px;border-radius:16px}.hero h1{font-size:24px}.hero-actions{width:100%}.hero-actions .btn{flex:1}.metrics{gap:8px}.metric-card{padding:12px}.metric-value{font-size:23px}.work-grid{gap:12px}.side-column{grid-template-columns:1fr}.side-column .panel:last-child{grid-column:auto}.stage-head{padding:14px 13px 12px}.stage-body{padding:0 13px 15px}.field-grid,.branch-grid,.settings-grid,.settings-card .field-grid{grid-template-columns:1fr}.page-head{align-items:flex-start;flex-direction:column}.page-head h1{font-size:22px}.table-wrap{overflow-x:auto}.table{min-width:690px}.table-tools{align-items:flex-start;flex-direction:column}.table-tools .input{max-width:none}.event-row{grid-template-columns:48px 55px minmax(0,1fr)}}
+@media(max-width:620px){.top-service:nth-child(2),.top-service:nth-child(3){display:none}.breadcrumb{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.toast{right:12px;bottom:76px}.automation-settings{grid-template-columns:1fr}.shell{grid-template-columns:1fr}.sidebar{position:fixed;top:auto;bottom:0;left:0;right:0;width:100%;height:64px;padding:7px 10px;border-right:0;border-top:1px solid var(--line);background:rgba(9,15,22,.95)}.brand,.sidebar-bottom{display:none}.nav{display:flex;justify-content:space-around;gap:2px}.nav-caption{display:none}.nav button{flex:1;display:flex;flex-direction:column;gap:2px;padding:5px 2px;border-radius:9px}.nav-icon{font-size:15px;width:auto;height:18px}.nav-label{display:block;font-size:9px}.main{padding-bottom:62px}.topbar{height:58px;padding:0 16px}.top-service{padding:5px 7px;font-size:9px}.top-service:nth-child(3){display:none}.content{padding:18px 14px 28px}.hero{padding:22px 19px;border-radius:16px}.hero h1{font-size:24px}.hero-actions{width:100%}.hero-actions .btn{flex:1}.metrics{gap:8px}.metric-card{padding:12px}.metric-value{font-size:23px}.work-grid{gap:12px}.side-column{grid-template-columns:1fr}.side-column .panel:last-child{grid-column:auto}.stage-head{padding:14px 13px 12px}.stage-body{padding:0 13px 15px}.field-grid,.branch-grid,.settings-grid,.settings-card .field-grid{grid-template-columns:1fr}.page-head{align-items:flex-start;flex-direction:column}.page-head h1{font-size:22px}.table-wrap{overflow-x:auto}.table{min-width:690px}.table-tools{align-items:flex-start;flex-direction:column}.table-tools .input{max-width:none}.event-row{grid-template-columns:48px 55px minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -382,7 +385,7 @@ body.light pre.json-view{background:#f5f8fa;color:#405663}
       <div class="field"><label>TTD 输出目录（自动同步到 AVmedia 根目录）</label><input class="input" id="cfgTtdOutput" disabled></div>
       <div class="inline-note">本地路径匹配仅用于路径映射校验；真正共享挂载仍需检查 Compose volumes。</div>
     </section>
-    <section class="settings-card">
+    <section class="settings-card automation-settings">
       <h3>自动任务</h3><p class="desc">默认关闭。定时任务与手动任务共用任务锁，避免同时操作文件。</p>
       <div class="field"><label><input type="checkbox" id="cfgScheduler"> 启用自动任务总开关</label></div>
       <div class="field"><label><input type="checkbox" id="cfgAutoSync"> 定时增量同步 STRM</label><input class="input" id="cfgSyncInterval" type="number" min="5" max="1440" style="margin-top:7px" placeholder="间隔（分钟）"></div>
@@ -423,6 +426,7 @@ function setService(id,status,kind){const node=el(id);if(!node)return;node.textC
 function switchPage(name){
   if(!pageTitles[name])return;
   state.page=name;
+  window.scrollTo(0,0);
   document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id==="page-"+name));
   document.querySelectorAll(".nav button").forEach(b=>b.classList.toggle("active",b.dataset.page===name));
   setText("pageTitle",pageTitles[name]);
@@ -696,7 +700,9 @@ async function loadRunEvents(runId){
       const type=document.createElement("div");type.className="event-type";type.textContent=event.event.toUpperCase();
       const msg=document.createElement("div");msg.className="event-msg";
       const p=event.payload||{};
-      msg.textContent=[p.phase,p.file,p.action,p.detail,p.message].filter(Boolean).join(" · ")||JSON.stringify(p);
+      if(event.event==="total")msg.textContent="任务总量："+(p.total===undefined?"—":p.total);
+      else if(event.event==="start")msg.textContent=[p.file,p.detail].filter(Boolean).join(" · ")||"开始处理";
+      else msg.textContent=[p.phase,p.file,p.action,p.detail,p.message].filter(Boolean).join(" · ")||JSON.stringify(p);
       row.append(time,type,msg);host.append(row);
     });
   }catch(e){toast(e.message);}
