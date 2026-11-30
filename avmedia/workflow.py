@@ -26,7 +26,7 @@ def _safe_strm_files(root: Path) -> list[Path]:
 def classify_strm(path: Path, config: AppConfig, db: StateDatabase) -> Dict[str, Any]:
     url = read_strm_url(path)
     file_id = extract_guangya_file_id(url)
-    manifest = db.lookup_manifest(file_id=file_id, folder_name=path.parent.name)
+    manifest = db.lookup_manifest(file_id=file_id) if file_id else None
     parsed = parse_media_filename(path.name, fc2_prefix_style=config.organize.fc2_prefix_style,
                                   custom_regexes=config.organize.custom_code_regexes)
     if not parsed.is_coded:
@@ -76,7 +76,11 @@ class MetadataWorkflow:
         }
         if coded_items:
             emit("phase", phase="有效番号 · MDCz", detail=f"提交 {len(coded_items)} 个 STRM")
-            if not self.config.mdcz.enabled:
+            if not all(Path(item["path"]).resolve().is_relative_to(coded_dir.resolve()) for item in coded_items):
+                result["mdcz"] = {"status": "invalid_layout", "submitted": False, "confirmed": False,
+                                  "error": f"有番号 STRM 必须位于 {self.config.scraper.coded_subdir} 子目录内；请先完成 TTD 目录同步"}
+            elif not self.config.mdcz.enabled:
+            elif not self.config.mdcz.enabled:
                 result["mdcz"] = {"status": "not_configured", "submitted": False, "confirmed": False,
                                   "error": "存在有效番号资源，但 MDCz 尚未启用"}
             else:
@@ -105,6 +109,20 @@ class MetadataWorkflow:
                             result["mdcz"] = {"status": status, "submitted": True, "confirmed": status == "completed",
                                               "task_id": task_id, "path": mdc_path,
                                               "summary": final.get("summary", ""), "errors": final.get("errors", [])}
+            for item in coded_items:
+                path = Path(item["path"])
+                nfo_path = path.with_suffix(".nfo")
+                poster_path = path.parent / "poster.jpg"
+                status = "ok" if nfo_path.is_file() else "error"
+                self.db.upsert_strm_record(strm_path=path, strm_mtime=path.stat().st_mtime,
+                    strm_url=read_strm_url(path), file_id=item["file_id"], code=item["code"], is_coded=True,
+                    status=status, title=path.stem, nfo_path=str(nfo_path) if nfo_path.is_file() else "",
+                    poster_path=str(poster_path) if poster_path.is_file() else "",
+                    error_msg="" if status == "ok" else "MDCz 任务结束，但未找到 NFO")
+            result["mdcz"]["nfo_ready"] = sum(Path(item["path"]).with_suffix(".nfo").is_file() for item in coded_items)
+            result["mdcz"]["poster_ready"] = sum((Path(item["path"]).parent / "poster.jpg").is_file() for item in coded_items)
+            result["mdcz"]["assets_complete"] = result["mdcz"]["nfo_ready"] == len(coded_items) and result["mdcz"]["poster_ready"] == len(coded_items)
+            result["mdcz"]["confirmed"] = bool(result["mdcz"].get("confirmed")) and result["mdcz"]["nfo_ready"] == len(coded_items)
             emit("result", file="有番号媒体", status="success" if result["mdcz"]["confirmed"] else "error",
                  action="MDCz 刮削", detail=result["mdcz"].get("message") or result["mdcz"].get("error") or result["mdcz"].get("status", ""))
         if uncoded_items:

@@ -335,6 +335,7 @@ def test_uncoded_manual_uses_cloud_link_first(tmp_path, monkeypatch):
     path.write_text("http://localhost/playgy/1960000000000000099",encoding="utf-8")
     calls=[]
     with LocalStrmPipeline(cfg,StateDatabase(tmp_path/"state.db"),guangya_url_resolver=lambda fid: "https://example.test/direct.mp4") as pipe:
+        monkeypatch.setattr(pipe.screenshot,"probe_media_info",lambda url: {})
         def capture(url,target,**kwargs):
             calls.append(url)
             target.write_bytes(b"fake-poster")

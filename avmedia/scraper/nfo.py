@@ -158,6 +158,8 @@ def build_uncoded_nfo_xml(
     _add_text(root, "tag", "无番号")
 
     if media_info:
+        if media_info.get("runtime"):
+            _add_text(root, "runtime", str(media_info["runtime"]))
         fileinfo = ET.SubElement(root, "fileinfo")
         streams = ET.SubElement(fileinfo, "streamdetails")
         video = media_info.get("video") or {}
