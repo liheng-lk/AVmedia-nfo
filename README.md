@@ -171,3 +171,20 @@ pytest -v
 ### 自动任务与共享媒体库
 
 自动任务默认关闭；Web 配置可以启用 TTD 定时同步、仅有番号定期增量刮削，统一任务锁避免与手动任务并发。无番号直链提取为手动操作。旧版 Cron 配置不再自动触发网盘移动；需要重新在 Web 开启自动任务。三个服务应映射同一宿主机目录；Emby 通过 API 验证媒体库路径，不能证明真实宿主机挂载相同。空目录仅清理本次成功处理后重新确认为空的源子目录，保护源根目录与目标目录。
+
+## 媒体工作流 V3（新工作台）
+
+新版 Web 入口采用单工作台结构：**扫描识别 → 网盘整理 → TTD 生成 STRM → 有番号交给 MDCz / 无番号交给 FFmpeg → Emby 刷新**。不再将每个后台服务拆成独立侧栏页面。设置收纳在右侧抽屉，任务进度、阶段时间线和日志集中到任务中心。
+
+### MDCz 接入
+
+- 可选启用 Compose 中的 `mdcz` profile：`docker compose --profile mdcz up -d mdcz`。
+- 首次打开 `http://NAS_IP:3838` 完成管理员初始化，在 MDCz 设置中创建媒体库，媒体库 Source Path 设置为 `/media/adult`，Placement 选择 **In place（原位）**，避免 MDCz 将 TTD 生成的 STRM 移出共享目录。
+- 在 MDCz Settings → Integrations 创建 Automation API Key。AVmedia 设置中填写 `http://127.0.0.1:3838`、API Key，以及 MDCz 容器内媒体根路径 `/media/adult`。
+- AVmedia、TTD、MDCz、Emby 必须映射同一个宿主机媒体目录。容器内部路径可以不同，但 AVmedia 的 `scraper.strm_library_dir`、TTD 的 `strm_output_dir`、MDCz 的 `media_root` 和 Emby 媒体库路径必须分别对应同一物理目录。
+
+MDCz API 只处理「有番号」子目录。无番号分支使用 TTD STRM 中的光鸭播放 URL / file ID 获取源视频流，ffprobe 读取时长、分辨率、编码、音频信息，FFmpeg 提取代表帧并生成本地 NFO / poster。不会下载完整视频，也不会向光鸭上传 NFO 或海报。
+
+### 工作流安全
+
+必须先执行扫描预览，确认分类与目标路径后才能启动完整流程。番号无法识别的视频进入「无番号」，不作为无效文件删除；读取失败、移动冲突等进入异常统计。TTD 未确认完成时不启动元数据阶段。MDCz 对已登记文件返回 duplicate 时按幂等无新增任务处理，不将其冒充为新刮削完成。Emby 刷新仅在元数据分支结束后触发。

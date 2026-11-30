@@ -11,7 +11,7 @@ AVmedia 是一个媒体处理工作台，不是多个独立工具页面的集合
 3. **网盘整理**：在用户预览确认后，按规则移动文件。必须以 file_id 做幂等标识，保留原文件名与来源映射，不能靠文件名猜测关联。只清理本次移动后重新确认为空的源子目录，源根目录永不删除。
 4. **STRM 生成**：调用 TTD 对整理目标下的两个分类目录生成 STRM；核对 TTD 完成状态、STRM 数量和 file_id 映射，未确认完成时停止元数据阶段。
 5. **元数据分流**：
-   - 有番号：将 STRM 文件所在的「有番号」目录交给 MDCz Automation API；MDCz 媒体库必须指向同一共享媒体目录。AVmedia 只负责编排和追踪 MDCz task，不重复实现 MDCz 刮削。
+   - 有番号：将 STRM 文件所在的「有番号」目录交给 MDCz Automation API；MDCz 媒体库必须指向同一共享媒体目录。AVmedia 只负责编排和追踪 MDCz task，不重复实现 MDCz 刮削。MDCz 媒体库应将 Source Path 配置为共享目录根，并选择 In place（原位）放置，避免移动 STRM 文件。MDCz 对已登记文件返回 duplicate 时视为无新增任务，不伪报一次新的刮削完成。
    - 无番号：用 STRM 中的 TTD /playgy URL 或按 file_id 获取的光鸭直链供 ffprobe/ffmpeg 读取，提取视频信息与代表帧；生成 Emby NFO、poster.jpg、可选 fanart.jpg。不得下载完整视频，不向网盘上传元数据。
 6. **交付**：校验 STRM/NFO/海报与文件 ID 对应关系；全部必要阶段完成后才请求 Emby 刷新。Emby 接受刷新请求和扫描完成必须分别展示。
 
