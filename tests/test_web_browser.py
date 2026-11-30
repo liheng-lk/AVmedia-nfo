@@ -141,7 +141,7 @@ def test_browser_unified_workflow_console(tmp_path, monkeypatch):
                 page.locator("#cfgEmbyKey").fill("emby-test")
                 page.locator("#cfgEmbyLibrary").fill("42")
                 page.locator("#cfgEmbyPath").fill("/media/adult")
-                page.get_by_role("button", name="保存全部设置").click()
+                page.locator("#btnSaveSettings").click()
                 playwright.expect(page.locator("#settingsMessage")).to_contain_text("设置已保存")
                 page.locator("#btnTestMdcz").click()
                 playwright.expect(page.locator("#mdczMessage")).to_contain_text("MDCz API Key 验证成功")

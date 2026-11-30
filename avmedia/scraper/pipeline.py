@@ -228,6 +228,12 @@ class LocalStrmPipeline:
                         fid = extract_guangya_file_id(url)
                         _, manifest = self._detect_code_and_manifest(path, fid)
                         title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
+                        direct = ""
+                        if fid and self.guangya_url_resolver:
+                            try:
+                                direct = self.guangya_url_resolver(fid)
+                            except Exception:
+                                logger.warning("网盘直链获取失败，尝试原 STRM 链接")
                         media_info = self.screenshot.probe_media_info(direct or url)
                         if overwrite or not nfo.exists():
                             xml = build_uncoded_nfo_xml(title=title, unique_key=str(path.relative_to(root).with_suffix("")),
@@ -236,12 +242,6 @@ class LocalStrmPipeline:
                                                         media_info=media_info)
                             write_nfo_file(xml, nfo)
                         if overwrite or not poster.exists():
-                            direct = ""
-                            if fid and self.guangya_url_resolver:
-                                try:
-                                    direct = self.guangya_url_resolver(fid)
-                                except Exception:
-                                    logger.warning("网盘直链获取失败，尝试原 STRM 链接")
                             shot = self.screenshot.extract_poster(direct or url, poster, copy_as_fanart=False)
                             if not shot and direct and url != direct:
                                 shot = self.screenshot.extract_poster(url, poster, copy_as_fanart=False)

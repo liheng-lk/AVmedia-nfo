@@ -19,7 +19,8 @@ def test_mdcz_api_key_path_mapping_and_task_polling(tmp_path):
         if request.method=="GET":
             return httpx.Response(200,json={"tasks":[{"taskId":"job-1","status":"completed"}]})
         assert request.url.path=="/api/automation/scrape/start"
-        assert request.json()=={"path":"/mdcz/library/有番号","libraryId":"lib-1"}
+        import json
+        assert json.loads(request.content)=={"path":"/mdcz/library/有番号","libraryId":"lib-1"}
         return httpx.Response(202,json={"task":{"id":"job-1"},"duplicate":False})
     cfg=MDCzConfig(enabled=True,base_url="http://mdcz.test",api_key="mdcz-secret",
                    library_id="lib-1",media_root="/mdcz/library")
