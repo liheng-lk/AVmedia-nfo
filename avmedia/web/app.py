@@ -20,6 +20,7 @@ from avmedia.database import StateDatabase
 from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaAuthError
 from avmedia.guangya.client import GuangyaCloudService
 from avmedia.guangya.organizer import CloudOrganizer
+from avmedia.mdcz.client import MdcxClient
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
@@ -329,7 +330,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         try:
             validated = AppConfig.model_validate(payload)
             validated.ui_managed_settings = True
-            for label, url in (("TTD", validated.tgtodrive.base_url), ("Emby", validated.emby.server_url)):
+            for label, url in (("TTD", validated.tgtodrive.base_url), ("MDCz", validated.mdcz.base_url), ("Emby", validated.emby.server_url)):
                 parts = urlsplit(url)
                 if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
                     raise ValueError(f"{label} 地址必须是有效的 HTTP/HTTPS 服务地址")
@@ -337,6 +338,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             target = validated.organize.target_root_dir.strip().rstrip("/")
             if target in source_dirs:
                 raise ValueError("源目录与整理目标不能相同")
+            if not Path(validated.mdcz.media_root).is_absolute():
+                raise ValueError("MDCz 媒体根目录必须为容器内绝对路径")
             if not Path(validated.scraper.strm_library_dir).is_absolute():
                 raise ValueError("STRM 目录必须为容器内绝对路径")
         except Exception as exc:
@@ -391,7 +394,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             pass
         finally:
             auth.close()
-        return {"emby": _emby_info(cfg), "cloud": cloud_info, "local": _strm_inventory(cfg),
+        with MdcxClient(cfg.mdcz) as mdcz:
+            mdcz_info = mdcz.check_connection() if cfg.mdcz.enabled else {"ok": False, "message": "未启用"}
+        return {"mdcz": mdcz_info, "emby": _emby_info(cfg), "cloud": cloud_info, "local": _strm_inventory(cfg),
                 "scheduler": dict(scheduler_status), "time": time.strftime("%H:%M:%S")}
 
     @app.get("/api/auth/profile", dependencies=[Depends(verify_token)])
@@ -460,6 +465,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             if service == "ttd":
                 with TgtoDriveClient(cfg.tgtodrive) as ttd:
                     return ttd.test_connection()
+            if service == "mdcz":
+                with MdcxClient(cfg.mdcz) as mdcz:
+                    return mdcz.check_connection()
             if service == "emby":
                 if not cfg.emby.api_key:
                     return {"ok": False, "message": "请填写 Emby API Key"}
@@ -661,14 +669,19 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     progress.emit('message', detail='TTD 未确认同步完成，暂停后续刮削；请在 TTD 确认后手动启动刮削')
                     out['scrape'] = {'skipped': True, 'reason': 'TTD 未确认完成'}
                     return out
+                if not cfg.mdcz.enabled:
+                    raise RuntimeError("尚未启用 MDCz：请在设置中配置 MDCz 地址、Automation API Key 和媒体库路径")
                 if cfg.scraper.enabled:
-                    with LocalStrmPipeline(
-                        cfg, db, guangya_url_resolver=cloud.get_download_url
-                    ) as pipe:
-                        out["scrape"] = pipe.run(incremental=True, scope="coded", progress=progress.emit).to_dict()
-                        sr = out["scrape"]
-                        sr["emby_refresh_failed"] = bool(cfg.emby.enabled and (sr["coded_scraped"] + sr["uncoded_processed"]) and not sr["emby_refreshed"])
-            return out
+                    numbered_path = str(Path(cfg.mdcz.media_root) / "有番号")
+                    progress.emit("phase", phase="有番号 · MDCz", detail="提交有番号目录并等待刮削完成")
+                    with MdcxClient(cfg.mdcz) as mdcz:
+                        out["mdcz"] = mdcz.scrape_directory(numbered_path, progress=progress.emit)
+                    progress.emit("phase", phase="无番号 · FFmpeg", detail="从 STRM 对应的光鸭视频流提取媒体信息与截图")
+                    with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
+                        out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit)
+                        if cfg.emby.enabled and out["uncoded"].get("success", 0):
+                            out["emby_refreshed"] = pipe.notify_emby_refresh()
+                return out
 
         return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)
 
