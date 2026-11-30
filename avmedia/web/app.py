@@ -657,6 +657,37 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def trigger_nfo(req: OutputTaskRequest) -> Dict[str, Any]:
         return _trigger_output("nfo", req)
 
+    @app.post("/api/tasks/incremental", dependencies=[Depends(verify_token)])
+    def trigger_incremental_pipeline() -> Dict[str, Any]:
+        def _job() -> Dict[str, Any]:
+            cfg = get_cfg()
+            db = get_db(cfg)
+            out: Dict[str, Any] = {}
+            out["ttd_sync"] = _sync_ttd(cfg, "organized")
+            if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
+                raise RuntimeError("TTD 增量 STRM 未确认完成，暂停元数据处理")
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                inv = _strm_inventory(cfg)
+                if inv["coded"]:
+                    if not cfg.mdcz.enabled:
+                        raise RuntimeError("检测到有番号 STRM，但 MDCz 未配置")
+                    with MdcxClient(cfg.mdcz) as mdcz:
+                        out["mdcz"] = mdcz.scrape_directory(str(Path(cfg.mdcz.media_root) / "有番号"), progress=progress.emit)
+                else:
+                    out["mdcz"] = {"skipped": True, "reason": "没有有番号 STRM"}
+                if inv["uncoded"]:
+                    with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
+                        out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit)
+                else:
+                    out["uncoded"] = {"skipped": True, "reason": "没有无番号 STRM"}
+                mdcz_new = out.get("mdcz", {}).get("status") == "completed"
+                ffmpeg_new = out.get("uncoded", {}).get("success", 0) > 0
+                if cfg.emby.enabled and (mdcz_new or ffmpeg_new):
+                    with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
+                        out["emby_refreshed"] = pipe.notify_emby_refresh(force=True)
+            return out
+        return _run_background("增量媒体工作流（TTD → MDCz / FFmpeg → Emby）", _job)
+
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
     def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
         if not req.confirm_organize:
@@ -773,27 +804,24 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     def scheduler_tick(now=None):
         now = time.monotonic() if now is None else now
-        cfg = get_cfg().schedule
-        options = [("sync", cfg.auto_strm_sync, cfg.sync_interval_min,
-                    lambda: trigger_ttd_sync(TtdSyncRequest(mode="organized"))),
-                   ("scrape", cfg.auto_scrape, cfg.scrape_interval_min,
-                    lambda: trigger_scrape(ScrapeTaskRequest(incremental=True, scope="coded")))]
-        for name, enabled, interval, run in options:
-            if not cfg.enable_scheduler or not enabled:
-                next_due.pop(name, None)
-                scheduler_status[name] = {"enabled": False}
-                continue
-            if name not in next_due or scheduler_status.get(name, {}).get("interval") != interval:
+        schedule = get_cfg().schedule
+        name, enabled, interval = "pipeline", schedule.enable_scheduler and schedule.auto_pipeline, schedule.pipeline_interval_min
+        if not enabled:
+            next_due.pop(name, None)
+            scheduler_status[name] = {"enabled": False}
+            return dict(scheduler_status)
+        if name not in next_due or scheduler_status.get(name, {}).get("interval") != interval:
+            next_due[name] = now + interval * 60
+        scheduler_status[name] = {"enabled": True, "interval": interval,
+                                  "next_in_seconds": max(0, int(next_due[name] - now))}
+        if now >= next_due[name] and not task_lock.locked():
+            try:
+                trigger_incremental_pipeline()
                 next_due[name] = now + interval * 60
-            scheduler_status[name] = {"enabled": True, "interval": interval, "next_in_seconds": max(0, int(next_due[name] - now))}
-            if now >= next_due[name] and not task_lock.locked():
-                try:
-                    run()
-                    next_due[name] = now + interval * 60
-                    scheduler_status[name]["next_in_seconds"] = interval * 60
-                except HTTPException as exc:
-                    if exc.status_code != 409:
-                        logger.warning("自动任务启动失败：%s", name)
+                scheduler_status[name]["next_in_seconds"] = interval * 60
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    logger.warning("自动增量工作流启动失败：%s", name)
         return dict(scheduler_status)
 
     app.state.scheduler_tick = scheduler_tick

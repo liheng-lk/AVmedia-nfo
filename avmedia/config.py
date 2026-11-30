@@ -302,6 +302,8 @@ class ScheduleConfig(BaseModel):
     sync_interval_min: int = Field(default=30, ge=5, le=1440)
     auto_scrape: bool = False
     scrape_interval_min: int = Field(default=10, ge=1, le=1440)
+    auto_pipeline: bool = False
+    pipeline_interval_min: int = Field(default=30, ge=5, le=1440)
     organize_cron: str = Field(default="0 */6 * * *", description="网盘整理 Cron 表达式（默认每 6 小时）")
     scrape_cron: str = Field(default="20 */2 * * *", description="本地 STRM 增量刮削 Cron 表达式（默认每 2 小时）")
     web_host: str = Field(default="0.0.0.0", description="Web 管理控制台监听地址")
