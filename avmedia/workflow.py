@@ -33,12 +33,20 @@ def _safe_strm_files(root: Path) -> list[Path]:
     return sorted(result)
 
 
+def _has_sibling_videos(path: Path) -> bool:
+    return sum(1 for candidate in path.parent.glob("*.strm") if candidate.is_file() and not candidate.is_symlink()) > 1
+
+
 def _find_nfo(path: Path) -> Optional[Path]:
-    return next((candidate for candidate in (path.with_suffix(".nfo"), path.parent / "movie.nfo") if candidate.is_file()), None)
+    candidates = (path.with_suffix(".nfo"),) if _has_sibling_videos(path) else (path.with_suffix(".nfo"), path.parent / "movie.nfo")
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
 def _find_poster(path: Path) -> Optional[Path]:
-    return next((candidate for candidate in (path.parent / "poster.jpg", path.parent / f"{path.stem}-poster.jpg") if candidate.is_file()), None)
+    candidates = (path.parent / f"{path.stem}-poster.jpg",) if _has_sibling_videos(path) else (
+        path.parent / "poster.jpg", path.parent / f"{path.stem}-poster.jpg",
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
 def classify_strm(path: Path, config: AppConfig, db: StateDatabase) -> Dict[str, Any]:
