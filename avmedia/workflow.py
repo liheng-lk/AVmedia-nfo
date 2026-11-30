@@ -19,12 +19,25 @@ def _safe_strm_files(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
     resolved_root = root.resolve()
-    return sorted(path for path in root.rglob("*.strm")
-                  if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(resolved_root))
+    excluded = {".ttd-strm-quarantine", ".quarantine", "@eaDir", "@Recycle", "#recycle", "lost+found"}
+    result = []
+    for path in root.rglob("*.strm"):
+        try:
+            relative = path.relative_to(root)
+            if any(part in excluded or part.startswith(".") for part in relative.parts[:-1]):
+                continue
+            if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(resolved_root):
+                result.append(path)
+        except (OSError, ValueError):
+            continue
+    return sorted(result)
 
 
 def classify_strm(path: Path, config: AppConfig, db: StateDatabase) -> Dict[str, Any]:
-    url = read_strm_url(path)
+    try:
+        url = read_strm_url(path)
+    except Exception:
+        url = ""
     file_id = extract_guangya_file_id(url)
     manifest = db.lookup_manifest(file_id=file_id) if file_id else None
     parsed = parse_media_filename(path.name, fc2_prefix_style=config.organize.fc2_prefix_style,
