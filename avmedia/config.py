@@ -274,6 +274,16 @@ class ScraperConfig(BaseModel):
     )
 
 
+class MdcxConfig(BaseModel):
+    """MDCz metadata scraping service integration."""
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:3838"
+    api_key: str = ""
+    media_root: str = "/media/adult"
+    timeout_sec: int = Field(default=21600, ge=60, le=86400)
+    poll_interval_sec: int = Field(default=10, ge=2, le=120)
+
+
 class EmbyConfig(BaseModel):
     """阶段四：Emby 联动通知配置."""
 
@@ -313,6 +323,7 @@ class AppConfig(BaseModel):
     organize: CloudOrganizeConfig = Field(default_factory=CloudOrganizeConfig)
     tgtodrive: TgtoDriveConfig = Field(default_factory=TgtoDriveConfig)
     scraper: ScraperConfig = Field(default_factory=ScraperConfig)
+    mdcz: MdcxConfig = Field(default_factory=MdcxConfig)
     emby: EmbyConfig = Field(default_factory=EmbyConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
 
