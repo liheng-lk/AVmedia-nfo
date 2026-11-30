@@ -639,21 +639,34 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def workflow_strm():
         return _run_background("TTD 生成 STRM", lambda: _sync_ttd(get_cfg(), "organized"), workspace="strm")
 
-    def _metadata_stage(cfg, db, cloud):
-        result = MetadataWorkflow(cfg, db).run(cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True)
+    def _metadata_stage(cfg, db, cloud=None):
+        resolver = cloud.get_download_url if cloud is not None else None
+        result = MetadataWorkflow(cfg, db).run(
+            cloud_url_resolver=resolver, progress=progress.emit, incremental=True,
+        )
         if result.get("confirmed") and result.get("outputs_written") and cfg.emby.enabled:
             with LocalStrmPipeline(cfg, db) as pipe:
                 refreshed = pipe.notify_emby_refresh(force=True)
             result["emby_refresh"] = {"submitted": refreshed, "confirmed": False}
+            result["emby_refresh_failed"] = not refreshed
         return result
+
+    def _metadata_stage_with_optional_cloud(cfg, db):
+        inventory = MetadataWorkflow(cfg, db).inventory()
+        if inventory.get("uncoded", 0):
+            try:
+                with GuangyaCloudService(cfg.guangya) as cloud:
+                    return _metadata_stage(cfg, db, cloud)
+            except Exception as exc:
+                logger.warning("光鸭直链服务暂不可用，继续尝试 STRM 播放地址：%s", exc)
+        return _metadata_stage(cfg, db, None)
 
     @app.post("/api/workflow/metadata", dependencies=[Depends(verify_token)])
     def workflow_metadata():
         def job():
             cfg = get_cfg()
             db = get_db(cfg)
-            with GuangyaCloudService(cfg.guangya) as cloud:
-                return _metadata_stage(cfg, db, cloud)
+            return _metadata_stage_with_optional_cloud(cfg, db)
         return _run_background("媒体元数据处理", job, workspace="metadata")
 
     @app.post("/api/workflow/run", dependencies=[Depends(verify_token)])
@@ -822,14 +835,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             def job():
                 current = get_cfg()
                 db = get_db(current)
-                with GuangyaCloudService(current.guangya) as cloud:
-                    result = MetadataWorkflow(current, db).run(
-                        cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True
-                    )
-                    if result.get("confirmed") and result.get("outputs_written") and current.emby.enabled:
-                        with LocalStrmPipeline(current, db) as pipe:
-                            result["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
-                    return result
+                return _metadata_stage_with_optional_cloud(current, db)
             return _run_background("自动媒体元数据处理", job, workspace="metadata")
 
         options = [("sync", cfg.auto_strm_sync, cfg.sync_interval_min,
