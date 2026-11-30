@@ -228,10 +228,12 @@ class LocalStrmPipeline:
                         fid = extract_guangya_file_id(url)
                         _, manifest = self._detect_code_and_manifest(path, fid)
                         title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
+                        media_info = self.screenshot.probe_media_info(direct or url)
                         if overwrite or not nfo.exists():
                             xml = build_uncoded_nfo_xml(title=title, unique_key=str(path.relative_to(root).with_suffix("")),
                                                         default_plot=self.scfg.unknown_default_plot,
-                                                        pending_tag=self.scfg.unknown_pending_tag, lockdata=self.scfg.nfo_lockdata)
+                                                        pending_tag=self.scfg.unknown_pending_tag, lockdata=self.scfg.nfo_lockdata,
+                                                        media_info=media_info)
                             write_nfo_file(xml, nfo)
                         if overwrite or not poster.exists():
                             direct = ""
@@ -247,7 +249,7 @@ class LocalStrmPipeline:
                                 raise RuntimeError("NFO 已保留，但截图失败，请检查网盘直链或 TTD 播放")
                         self.db.upsert_pending_unknown(strm_path=path, folder_path=path.parent, folder_name=path.parent.name,
                             original_title=title, strm_url=url, file_id=fid, poster_path=str(poster), nfo_path=str(nfo), status="pending")
-                        status, detail = "success", "基础 NFO 与海报已生成"
+                        status, detail = "success", "基础 NFO、FFprobe 技术信息与海报已生成"
                 elif target.exists() and not overwrite:
                     status, detail = "skipped", "输出已存在"
                 else:
@@ -605,12 +607,14 @@ class LocalStrmPipeline:
         shot = self.screenshot.extract_poster(strm_url, poster_target)
         poster_path = str(shot) if shot else (str(poster_target) if poster_target.exists() else "")
 
+        media_info = self.screenshot.probe_media_info(strm_url)
         xml_str = build_uncoded_nfo_xml(
             title=title,
             unique_key=folder_name,
             default_plot=self.scfg.unknown_default_plot,
             pending_tag=self.scfg.unknown_pending_tag,
             lockdata=self.scfg.nfo_lockdata,
+            media_info=media_info,
         )
         write_nfo_file(xml_str, nfo_path, also_write_movie_nfo=self.scfg.also_write_movie_nfo)
 

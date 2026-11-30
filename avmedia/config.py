@@ -274,6 +274,18 @@ class ScraperConfig(BaseModel):
     )
 
 
+class MDCzConfig(BaseModel):
+    """MDCz server integration for valid-number STRM metadata scraping."""
+
+    enabled: bool = Field(default=False, description="有效番号是否交由 MDCz 处理")
+    base_url: str = Field(default="http://127.0.0.1:3838", description="MDCz Web/API 地址")
+    api_key: str = Field(default="", description="MDCz 设置中创建的 API Key")
+    library_id: str = Field(default="", description="MDCz 媒体库 ID；留空由路径自动匹配")
+    media_root: str = Field(default="/media/adult", description="同一宿主机媒体目录在 MDCz 容器内的路径")
+    request_timeout_sec: int = Field(default=15, ge=3, le=120)
+    task_timeout_sec: int = Field(default=1800, ge=30, le=7200)
+
+
 class EmbyConfig(BaseModel):
     """阶段四：Emby 联动通知配置."""
 
@@ -313,6 +325,7 @@ class AppConfig(BaseModel):
     organize: CloudOrganizeConfig = Field(default_factory=CloudOrganizeConfig)
     tgtodrive: TgtoDriveConfig = Field(default_factory=TgtoDriveConfig)
     scraper: ScraperConfig = Field(default_factory=ScraperConfig)
+    mdcz: MDCzConfig = Field(default_factory=MDCzConfig)
     emby: EmbyConfig = Field(default_factory=EmbyConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
 
@@ -354,6 +367,14 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
             cfg.tgtodrive.web_username = os.environ["AVMEDIA_TTD_USER"]
         if os.environ.get("AVMEDIA_TTD_PASSWORD"):
             cfg.tgtodrive.web_password = os.environ["AVMEDIA_TTD_PASSWORD"]
+        if os.environ.get("AVMEDIA_MDCZ_URL"):
+            cfg.mdcz.base_url = os.environ["AVMEDIA_MDCZ_URL"]
+        if os.environ.get("AVMEDIA_MDCZ_API_KEY"):
+            cfg.mdcz.api_key = os.environ["AVMEDIA_MDCZ_API_KEY"]
+        if os.environ.get("AVMEDIA_MDCZ_LIBRARY_ID"):
+            cfg.mdcz.library_id = os.environ["AVMEDIA_MDCZ_LIBRARY_ID"]
+        if os.environ.get("AVMEDIA_MDCZ_MEDIA_ROOT"):
+            cfg.mdcz.media_root = os.environ["AVMEDIA_MDCZ_MEDIA_ROOT"]
         if os.environ.get("AVMEDIA_EMBY_URL"):
             cfg.emby.server_url = os.environ["AVMEDIA_EMBY_URL"]
         if os.environ.get("AVMEDIA_EMBY_API_KEY"):

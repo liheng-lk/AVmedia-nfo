@@ -282,10 +282,6 @@
     .qr-box img { width: 180px; height: 180px; border-radius: 8px; background: white; padding: 8px; }
     .workspace-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
     .workspace-grid > * {min-width:0}
-    .stats {grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-    .service-grid .metric {font-size:22px}
-    .service-grid .metric[data-ok="true"] {color:var(--success)}
-    .service-grid .metric[data-ok="false"] {color:var(--warning)}
     .workspace-grid .card {margin-bottom:0}
     .workspace-grid .form-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
     .section-heading {margin:0 0 14px;font-size:18px;font-weight:650}
@@ -556,7 +552,7 @@
       document.querySelector(`.nav-item[data-page="${name}"]`).classList.add('active');
       document.getElementById('pageTitle').textContent = titles[name];
       if (name === 'unknowns') loadUnknowns();
-      if (['dashboard','organize','strm','scrape','emby'].includes(name)) {document.getElementById('page-'+name).append(document.getElementById('sharedProgress')); el('progressPhase').textContent='读取任务状态…'; el('progressItems').replaceChildren(); el('taskResult').style.display='none'; refreshTask();}
+      if (['dashboard','organize','strm','scrape','emby'].includes(name)) document.getElementById('page-'+name).append(document.getElementById('sharedProgress'));
       if (['config','organize','strm','scrape','emby'].includes(name) && !currentCfg) loadConfig();
       if (name === 'strm') loadInventory();
       if (name === 'config') refreshProfile();
@@ -601,7 +597,7 @@
         }
 
         const ttd = document.getElementById('ttdStatus');
-        document.getElementById('svcTtd').textContent = s.tgtodrive.reachable ? '在线' : '离线'; document.getElementById('svcTtd').dataset.ok=String(s.tgtodrive.reachable);
+        document.getElementById('svcTtd').textContent = s.tgtodrive.reachable ? '在线' : '离线';
         if (s.tgtodrive.reachable) {
           ttd.className = 'status-pill ok';
           ttd.innerHTML = '<div class="dot"></div>TTD 在线';
@@ -867,14 +863,12 @@
       if (refreshingTask) return;
       refreshingTask = true;
       try {
-        const pageName=document.querySelector('.page.active')?.id?.slice(5) || 'dashboard';
-        const s = await api('/api/tasks/progress?workspace='+encodeURIComponent(pageName));
-        if (document.querySelector('.page.active')?.id !== 'page-'+pageName) return;
+        const s = await api('/api/tasks/progress');
         renderProgress(s.progress);
         if (!s.task.running && document.getElementById('page-strm').classList.contains('active') && lastInventoryTask !== s.task.last_result?.task) {lastInventoryTask=s.task.last_result?.task;loadInventory();}
-        el('taskStatus').style.display = s.busy ? 'flex' : 'none';
-        el('taskStatusText').textContent = (s.task.running ? '正在执行：' : '其他模块正在执行：') + s.active_task;
-        document.querySelectorAll('button[onclick^="runTask"]').forEach(b => b.disabled = s.busy);
+        el('taskStatus').style.display = s.task.running ? 'flex' : 'none';
+        el('taskStatusText').textContent = '正在执行：' + s.task.current_task;
+        document.querySelectorAll('button[onclick^="runTask"]').forEach(b => b.disabled = s.task.running);
         const tr = el('taskResult'), lr = s.task.last_result;
         tr.style.display = lr ? 'block' : 'none';
         tr.textContent = lr ? (lr.ok ? (s.progress.state === 'submitted' ? '外部请求已提交，未确认完成' : '任务结束') : '任务存在错误') + '\n' + (lr.data ? JSON.stringify(lr.data,null,2) : (lr.error || '')) : '';
@@ -919,9 +913,9 @@
         if(save && !await saveConfigFromForm()) return;
         const d=await api('/api/dashboard');
         el('dashboardTime').textContent='更新 '+d.time;
-        el('svcCloud').textContent=d.cloud.ok?'在线':'未验证';el('svcCloud').dataset.ok=String(d.cloud.ok);
+        el('svcCloud').textContent=d.cloud.ok?'在线':'未验证';
         el('cloudSummary').textContent=(d.cloud.nickname||'未登录')+(d.cloud.root_entries===null?'':' · 根目录 '+d.cloud.root_entries+' 项');
-        el('svcEmby').textContent=d.emby.authorized?'在线':d.emby.reachable?'未授权':'未连接';el('svcEmby').dataset.ok=String(d.emby.authorized);
+        el('svcEmby').textContent=d.emby.authorized?'在线':d.emby.reachable?'未授权':'未连接';
         el('embySummary').textContent=d.emby.mapping===true?'媒体路径匹配':d.emby.mapping===false?'媒体路径不匹配':'媒体路径待核对';
         el('stEmby').textContent=d.emby.movies??'—';
         el('stStrm').textContent=d.local.exists?d.local.strm:'—';

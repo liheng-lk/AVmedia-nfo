@@ -14,6 +14,7 @@ Stability features:
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import subprocess
@@ -157,7 +158,69 @@ class ScreenshotExtractor:
         except Exception:
             return None
 
-    def _build_candidate_timestamps(self, duration_sec: Optional[float]) -> List[int]:
+    def probe_media_info(self, play_url: str) -> dict:
+        """Read technical metadata from a direct cloud URL without downloading the full video."""
+        if not play_url:
+            return {}
+        resolved = self._resolve_redirect_url(rewrite_strm_play_url(play_url, self.ttd_cfg.play_url_host_rewrite))
+        if not resolved:
+            resolved = play_url
+        cmd = [self.scraper_cfg.ffprobe_bin, "-v", "error"]
+        if resolved.startswith(("http://", "https://")):
+            cmd.extend(["-rw_timeout", str(int(self.scraper_cfg.timeout_sec * 1_000_000)),
+                        "-reconnect", "1", "-user_agent", DEFAULT_USER_AGENT])
+        cmd.extend([
+            "-show_entries",
+            "format=duration,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,bit_rate,channels,sample_rate:stream_tags=language",
+            "-of", "json", resolved,
+        ])
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  timeout=max(15.0, self.scraper_cfg.timeout_sec), check=False)
+            if proc.returncode != 0:
+                logger.debug("ffprobe 媒体信息提取失败：%s", proc.stderr.decode("utf-8", errors="replace")[:200])
+                return {}
+            payload = json.loads(proc.stdout.decode("utf-8", errors="replace") or "{}")
+            streams = payload.get("streams") or []
+            video = next((s for s in streams if s.get("codec_type") == "video"), {})
+            audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
+            fmt = payload.get("format") or {}
+            duration = float(fmt.get("duration") or 0)
+            def fps(value):
+                try:
+                    numerator, denominator = str(value).split("/", 1)
+                    return round(float(numerator) / float(denominator), 3) if float(denominator) else ""
+                except (ValueError, ZeroDivisionError):
+                    return ""
+            vinfo = {}
+            if video:
+                vinfo = {
+                    "codec": video.get("codec_name", ""),
+                    "width": video.get("width", ""),
+                    "height": video.get("height", ""),
+                    "durationinseconds": round(duration, 2) if duration else "",
+                    "bitrate": video.get("bit_rate") or fmt.get("bit_rate", ""),
+                    "framerate": fps(video.get("avg_frame_rate")),
+                    "aspect": (f"{video.get('width')}:{video.get('height')}" if video.get("width") and video.get("height") else ""),
+                }
+            ainfo = {}
+            if audio:
+                ainfo = {
+                    "codec": audio.get("codec_name", ""),
+                    "channels": audio.get("channels", ""),
+                    "samplingrate": audio.get("sample_rate", ""),
+                    "bitrate": audio.get("bit_rate", ""),
+                }
+            subtitles = [{"language": (s.get("tags") or {}).get("language", ""),
+                          "codec": s.get("codec_name", "")}
+                         for s in streams if s.get("codec_type") == "subtitle"]
+            return {"duration": duration, "runtime": round(duration / 60) if duration else None,
+                    "video": vinfo, "audio": ainfo, "subtitles": subtitles}
+        except Exception as exc:
+            logger.debug("ffprobe 媒体信息提取异常：%s", exc)
+            return {}
+
+    def _build_candidate_timestamps(self, duration_sec: Optional[float]):
         """Build ordered candidate timestamps tailored to video duration (or config fallback)."""
         if duration_sec is not None and duration_sec > 1.0:
             max_seek = max(0, int(duration_sec - 0.8))

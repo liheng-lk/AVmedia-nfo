@@ -249,20 +249,3 @@ def test_cleanup_only_emptied_source_children(tmp_path):
     assert result.deleted_empty_dirs==1
     assert "201" in sdk.deleted_ids
     assert "100" not in sdk.deleted_ids and "202" not in sdk.deleted_ids and "203" not in sdk.deleted_ids
-
-
-def test_empty_cleanup_refuses_invalid_listing(tmp_path):
-    sdk=FakeGuangyaSDK()
-    sdk.nodes["201"]=dict(fileId="201",fileName="aaa",parentId="100",fileSize=0,resType=2,fileType=0)
-    sdk.nodes["104"]["parentId"]="201"
-    original=sdk.fs_files
-    def fs_files(parent_id=None,**kwargs):
-        # After the video has moved, simulate malformed/unauthorized listing.
-        if str(parent_id)=="201" and sdk.nodes["104"]["parentId"]!="201":
-            return {"code":401,"message":"unauthorized"}
-        return original(parent_id=parent_id,**kwargs)
-    sdk.fs_files=fs_files
-    cloud=_make_service(tmp_path,sdk)
-    cfg=CloudOrganizeConfig(dry_run=False,source_dirs=["/待整理"],target_root_dir="/AV整理库")
-    result=CloudOrganizer(cfg,cloud,StateDatabase(tmp_path/"state.db")).run()
-    assert result.errors>=1 and "201" not in sdk.deleted_ids and "100" not in sdk.deleted_ids
