@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from uuid import uuid4
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -89,8 +91,86 @@ class StateDatabase:
                     date_str TEXT PRIMARY KEY,
                     last_seq INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS workflow_runs (
+                    run_id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT DEFAULT '',
+                    summary_json TEXT DEFAULT '{}',
+                    error TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs(started_at DESC);
+
+                CREATE TABLE IF NOT EXISTS workflow_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    FOREIGN KEY(run_id) REFERENCES workflow_runs(run_id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events(run_id, id);
                 """
             )
+
+    def create_workflow_run(self, kind: str) -> str:
+        run_id = uuid4().hex
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO workflow_runs (run_id, kind, status, started_at) VALUES (?, ?, 'running', ?)",
+                (run_id, kind, _now_iso()),
+            )
+        return run_id
+
+    def finish_workflow_run(self, run_id: str, *, status: str, summary: Optional[Dict[str, Any]] = None,
+                            error: str = "") -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE workflow_runs SET status=?, finished_at=?, summary_json=?, error=?
+                   WHERE run_id=?""",
+                (status, _now_iso(), json.dumps(summary or {}, ensure_ascii=False), error, run_id),
+            )
+
+    def append_workflow_event(self, run_id: str, event: str, payload: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO workflow_events (run_id, created_at, event, payload_json) VALUES (?, ?, ?, ?)",
+                (_now_iso(), _now_iso(), event, json.dumps(payload, ensure_ascii=False, default=str)),
+            )
+
+    def list_workflow_runs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflow_runs ORDER BY started_at DESC LIMIT ?",
+                (max(1, min(200, int(limit))),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["summary"] = json.loads(item.pop("summary_json") or "{}")
+            except json.JSONDecodeError:
+                item["summary"] = {}
+            result.append(item)
+        return result
+
+    def list_workflow_events(self, run_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflow_events WHERE run_id=? ORDER BY id DESC LIMIT ?",
+                (run_id, max(1, min(1000, int(limit)))),
+            ).fetchall()
+        result = []
+        for row in reversed(rows):
+            item = dict(row)
+            try:
+                item["payload"] = json.loads(item.pop("payload_json"))
+            except json.JSONDecodeError:
+                item["payload"] = {}
+            result.append(item)
+        return result
 
     def next_unknown_seq(self, date_str: str) -> int:
         """Atomically allocate next sequential number (1, 2, ...) for 未知-YYYYMMDD-NNN."""

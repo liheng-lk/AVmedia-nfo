@@ -8,6 +8,7 @@ from datetime import datetime
 class TaskProgress:
     def __init__(self):
         self.lock = Lock()
+        self._event_sink = None
         self.reset()
 
     def reset(self):
@@ -21,7 +22,11 @@ class TaskProgress:
             self.message = ""
             self.stages = []
 
+    def set_event_sink(self, sink):
+        self._event_sink = sink
+
     def emit(self, event, **data):
+        sink = self._event_sink
         with self.lock:
             if event == "phase":
                 if self.phase:
@@ -56,6 +61,11 @@ class TaskProgress:
             if event in {"phase", "message", "result", "finish"}:
                 self.history.append({"time": datetime.now().strftime("%H:%M:%S"), "phase": self.phase,
                                      "event": event, **data})
+        if sink:
+            try:
+                sink(event, data)
+            except Exception:
+                pass
 
     def _stage(self):
         return {"phase": self.phase, "state": self.state, "total": self.total,
