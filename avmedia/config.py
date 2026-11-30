@@ -375,6 +375,8 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
             cfg.mdcz.library_id = os.environ["AVMEDIA_MDCZ_LIBRARY_ID"]
         if os.environ.get("AVMEDIA_MDCZ_MEDIA_ROOT"):
             cfg.mdcz.media_root = os.environ["AVMEDIA_MDCZ_MEDIA_ROOT"]
+        if os.environ.get("AVMEDIA_MDCZ_URL") or os.environ.get("AVMEDIA_MDCZ_API_KEY"):
+            cfg.mdcz.enabled = bool(cfg.mdcz.base_url and cfg.mdcz.api_key)
         if os.environ.get("AVMEDIA_EMBY_URL"):
             cfg.emby.server_url = os.environ["AVMEDIA_EMBY_URL"]
         if os.environ.get("AVMEDIA_EMBY_API_KEY"):
