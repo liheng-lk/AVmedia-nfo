@@ -226,6 +226,7 @@ class LocalStrmPipeline:
                     else:
                         url = read_strm_url(path)
                         fid = extract_guangya_file_id(url)
+                        direct = ""
                         _, manifest = self._detect_code_and_manifest(path, fid)
                         title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
                         media_info = self.screenshot.probe_media_info(direct or url)

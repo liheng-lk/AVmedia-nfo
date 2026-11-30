@@ -113,5 +113,7 @@ class MdcxClient:
     def scrape_directory(self, path: str, *, progress=None) -> dict[str, Any]:
         submitted = self.start_directory(path)
         if submitted["duplicate"]:
-            raise RuntimeError(submitted["message"] + "；为避免重复刮削，本次工作流暂停")
+            # MDCz reports duplicate when every discovered STRM is already tracked or currently queued.
+            # Do not claim a scrape completed; report an idempotent no-op and let MDCz own its existing task.
+            return {**submitted, "status": "duplicate", "already_registered": True}
         return {**submitted, **self.wait_for_task(submitted["task_id"], progress=progress)}
