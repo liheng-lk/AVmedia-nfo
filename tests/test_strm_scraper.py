@@ -340,7 +340,22 @@ def test_uncoded_manual_uses_cloud_link_first(tmp_path, monkeypatch):
             target.write_bytes(b"fake-poster")
             return target
         monkeypatch.setattr(pipe.screenshot,"extract_poster",capture)
+        monkeypatch.setattr(pipe.screenshot,"probe_media_info",lambda url: {"duration_sec":3600,"video_codec":"h264","width":1920,"height":1080,"audio_codec":"aac","audio_channels":2})
         result=pipe.run_outputs("uncoded")
         assert result["success"]==1 and path.with_suffix(".nfo").exists()
         assert calls==["https://example.test/direct.mp4"]
         assert pipe.run_outputs("uncoded")["skipped"]==1
+
+
+def test_uncoded_nfo_contains_ffprobe_stream_details():
+    from avmedia.scraper.nfo import build_uncoded_nfo_xml
+    from xml.etree import ElementTree as ET
+    xml = build_uncoded_nfo_xml(title="旅行记录", unique_key="无番号/旅行记录/旅行记录",
+                                media_info={"duration_sec": 3600, "video_codec": "h264",
+                                            "width": 1920, "height": 1080,
+                                            "audio_codec": "aac", "audio_channels": 2})
+    root = ET.fromstring(xml)
+    assert root.findtext("runtime") == "60"
+    assert root.findtext("fileinfo/streamdetails/video/codec") == "h264"
+    assert root.findtext("fileinfo/streamdetails/video/width") == "1920"
+    assert root.findtext("fileinfo/streamdetails/audio/codec") == "aac"
