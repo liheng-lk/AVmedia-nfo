@@ -30,7 +30,7 @@ from avmedia.web.login_routes import create_login_router
 
 logger = logging.getLogger(__name__)
 
-TEMPLATE_PATH = Path(__file__).parent / "templates" / "index.html"
+TEMPLATE_PATH = Path(__file__).parent / "templates" / "workflow.html"
 
 
 class SmsSendRequest(BaseModel):
@@ -56,6 +56,10 @@ class ManualTokenRequest(BaseModel):
 
 class OrganizeTaskRequest(BaseModel):
     dry_run: Optional[bool] = None
+
+
+class WorkflowRequest(BaseModel):
+    confirm_organize: bool = False
 
 
 class TtdSyncRequest(BaseModel):
@@ -396,7 +400,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             auth.close()
         with MdcxClient(cfg.mdcz) as mdcz:
             mdcz_info = mdcz.check_connection() if cfg.mdcz.enabled else {"ok": False, "message": "未启用"}
-        return {"mdcz": mdcz_info, "emby": _emby_info(cfg), "cloud": cloud_info, "local": _strm_inventory(cfg),
+        local = _strm_inventory(cfg)
+        return {"mdcz": mdcz_info, "emby": _emby_info(cfg), "cloud": cloud_info, "local": local,
                 "scheduler": dict(scheduler_status), "time": time.strftime("%H:%M:%S")}
 
     @app.get("/api/auth/profile", dependencies=[Depends(verify_token)])
@@ -514,11 +519,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def _strm_inventory(cfg):
         root = Path(cfg.scraper.strm_library_dir)
         if not root.is_dir():
-            return {"path": str(root), "exists": False, "strm": 0, "nfo": 0, "poster": 0}
-        paths = [path for path in root.rglob("*.strm") if path.is_file()]
+            return {"path": str(root), "exists": False, "strm": 0, "nfo": 0, "poster": 0, "coded": 0, "uncoded": 0}
+        paths = [path for path in root.rglob("*.strm") if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root.resolve())]
+        coded_root, uncoded_root = root / cfg.scraper.coded_subdir, root / cfg.scraper.uncoded_subdir
+        coded = sum(path.is_relative_to(coded_root) for path in paths)
+        uncoded = sum(path.is_relative_to(uncoded_root) for path in paths)
         return {"path": str(root), "exists": True, "strm": len(paths),
                 "nfo": sum(path.with_suffix(".nfo").is_file() for path in paths),
-                "poster": sum((path.parent / "poster.jpg").is_file() for path in paths)}
+                "poster": sum((path.parent / "poster.jpg").is_file() for path in paths),
+                "coded": coded, "uncoded": uncoded}
 
     @app.get("/api/library/inventory", dependencies=[Depends(verify_token)])
     def library_inventory():
@@ -647,7 +656,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return _trigger_output("nfo", req)
 
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
-    def trigger_full_pipeline() -> Dict[str, Any]:
+    def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
+        if not req.confirm_organize:
+            raise HTTPException(status_code=400, detail="请先完成扫描预览并明确确认网盘整理")
         def _job() -> Dict[str, Any]:
             cfg = get_cfg()
             db = get_db(cfg)
@@ -655,7 +666,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             folder_ids: list[str] = []
             with GuangyaCloudService(cfg.guangya) as cloud:
                 if cfg.organize.enabled:
-                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run(progress=progress.emit)
+                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run(dry_run=False, progress=progress.emit)
                     out["organize"] = org_rep.to_dict()
                     folder_ids = list(org_rep.top_dir_ids.values())
                     if org_rep.dry_run:

@@ -55,3 +55,19 @@ services:
     # devices:
     #   - /dev/dri:/dev/dri
     restart: unless-stopped
+
+  # 可选：MDCz 有番号元数据刮削服务。启用 profile 后再启动：
+  # docker compose --profile mdcz up -d mdcz
+  mdcz:
+    image: ghcr.io/shotheadman/mdcz:latest
+    container_name: mdcz
+    profiles: ["mdcz"]
+    restart: unless-stopped
+    ports:
+      - "3838:3838"
+    environment:
+      MDCZ_HOST: "0.0.0.0"
+      MDCZ_ADMIN_PASSWORD: "${MDCZ_ADMIN_PASSWORD:-}"
+    volumes:
+      - ./mdcz/data:/data
+      - ./media/adult:/media/adult
