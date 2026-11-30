@@ -393,3 +393,24 @@ def test_scheduler_and_workspace_isolation(tmp_path, monkeypatch):
     save_config(cfg,path)
     assert not app.state.scheduler_tick(180)["scrape"]["enabled"]
     assert calls==[(True,"coded")]
+
+
+def test_incremental_scheduler_defaults_off_and_respects_interval(tmp_path):
+    cfg = AppConfig()
+    cfg.schedule.web_password = "scheduler-test-password"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    cfg.schedule.enable_scheduler = True
+    cfg.schedule.auto_pipeline = True
+    cfg.schedule.pipeline_interval_min = 30
+    cfg_path = tmp_path / "scheduler.yaml"
+    save_config(cfg, cfg_path)
+    app = create_web_app(cfg_path)
+    first = app.state.scheduler_tick(0)
+    assert first["pipeline"]["enabled"] is True
+    assert first["pipeline"]["next_in_seconds"] == 1800
+    second = app.state.scheduler_tick(1799)
+    assert second["pipeline"]["next_in_seconds"] == 1
+    cfg.schedule.auto_pipeline = False
+    save_config(cfg, cfg_path)
+    disabled = app.state.scheduler_tick(1800)
+    assert disabled["pipeline"]["enabled"] is False
