@@ -657,7 +657,10 @@ class LocalStrmPipeline:
             detail=status,
         )
 
-    def promote_unknown_to_coded(self, strm_path: str | Path, manual_code: str) -> ScrapeItemResult:
+    def promote_unknown_to_coded(
+        self, strm_path: str | Path, manual_code: str, *,
+        use_legacy_scraper: bool = True, refresh_emby: bool = True,
+    ) -> ScrapeItemResult:
         """Manually assign an AV code (e.g. discovered via whos.tv / SauceNAO) to an uncoded STRM.
 
         Moves `无番号/<original>/<original>.strm` -> `有番号/{CODE}/{CODE}.strm`, cleans old files,
@@ -707,15 +710,27 @@ class LocalStrmPipeline:
 
         strm_url = read_strm_url(dest_strm)
         file_id = extract_guangya_file_id(strm_url)
-        res = self._run_coded_branch(
-            strm_file=dest_strm,
-            strm_mtime=dest_strm.stat().st_mtime,
-            strm_url=strm_url,
-            file_id=file_id,
-            parsed=parsed,
-            manifest=None,
-        )
-        if self.config.emby.enabled:
+        if use_legacy_scraper:
+            res = self._run_coded_branch(
+                strm_file=dest_strm,
+                strm_mtime=dest_strm.stat().st_mtime,
+                strm_url=strm_url,
+                file_id=file_id,
+                parsed=parsed,
+                manifest=None,
+            )
+        else:
+            res = ScrapeItemResult(
+                strm_path=str(dest_strm), code=parsed.code or "", is_coded=True,
+                status="promoted", title=dest_strm.stem,
+                detail="番号已确认并归档，等待 MDCz 生成正式元数据",
+            )
+            self.db.upsert_strm_record(
+                strm_path=dest_strm, strm_mtime=dest_strm.stat().st_mtime,
+                strm_url=strm_url, file_id=file_id, code=parsed.code or "",
+                is_coded=True, status="pending", title=dest_strm.stem,
+            )
+        if refresh_emby and self.config.emby.enabled:
             self.notify_emby_refresh()
         return res
 

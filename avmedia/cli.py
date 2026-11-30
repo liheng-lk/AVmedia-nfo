@@ -17,6 +17,7 @@ from avmedia.guangya.auth import GuangyaAuthenticator
 from avmedia.guangya.client import GuangyaCloudService
 from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.scraper.pipeline import LocalStrmPipeline
+from avmedia.workflow import MetadataWorkflow
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import setup_logging
 from avmedia.web.app import create_web_app
@@ -93,6 +94,9 @@ def cmd_sync_strm(
         except Exception as exc:
             logger.debug("解析光鸭整理根目录跳过: %s", exc)
 
+    if not full and not folder_ids:
+        console.print("[bold red]未找到整理目标下的「有番号 / 无番号」目录，拒绝回退到全量 STRM 同步。[/bold red]")
+        raise typer.Exit(code=2)
     with TgtoDriveClient(cfg.tgtodrive) as ttd:
         res = ttd.trigger_strm_sync(
             full=full,
@@ -111,22 +115,17 @@ def cmd_scrape(
     cfg = _boot(config)
     db = StateDatabase(cfg.schedule.state_db_path)
 
-    cloud_ctx: Optional[GuangyaCloudService] = None
-    try:
-        resolver = None
-        auth = GuangyaAuthenticator(cfg.guangya)
-        has_creds = auth.creds.is_configured
-        auth.close()
-        if has_creds and cfg.scraper.guangya_direct_url_fallback:
-            cloud_ctx = GuangyaCloudService(cfg.guangya)
-            resolver = cloud_ctx.get_download_url
-
-        with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
-            report = pipe.run(incremental=not full)
-            console.print_json(json.dumps(report.to_dict(), ensure_ascii=False))
-    finally:
-        if cloud_ctx is not None:
-            cloud_ctx.close()
+    with GuangyaCloudService(cfg.guangya) as cloud:
+        report = MetadataWorkflow(cfg, db).run(
+            cloud_url_resolver=cloud.get_download_url,
+            incremental=not full,
+        )
+    if report.get("confirmed") and report.get("outputs_written") and cfg.emby.enabled:
+        with LocalStrmPipeline(cfg, db) as pipe:
+            refreshed = pipe.notify_emby_refresh(force=True)
+        report["emby_refresh"] = {"submitted": refreshed, "confirmed": False}
+        report["emby_refresh_failed"] = not refreshed
+    console.print_json(json.dumps(report, ensure_ascii=False))
 
 
 @app.command("pipeline")
@@ -141,18 +140,43 @@ def cmd_pipeline(
 
     with GuangyaCloudService(cfg.guangya) as cloud:
         if cfg.organize.enabled:
-            org_rep = CloudOrganizer(cfg.organize, cloud, db).run()
+            org_rep = CloudOrganizer(cfg.organize, cloud, db).run(dry_run=False)
             summary["organize"] = org_rep.to_dict()
+            if org_rep.dry_run or org_rep.errors:
+                summary["stopped_at"] = "organize"
+                summary["reason"] = "网盘整理为预览模式或存在失败项，停止后续阶段"
+                console.print_json(json.dumps(summary, ensure_ascii=False))
+                raise typer.Exit(code=1)
             folder_ids = list(org_rep.top_dir_ids.values())
+        else:
+            root_id = cloud.resolve_dir_id(cfg.organize.target_root_dir, create_if_missing=False)
+            if root_id:
+                folder_ids = [d.file_id for d in cloud.list_dir(root_id)
+                              if d.is_dir and d.name in {cfg.scraper.coded_subdir, cfg.scraper.uncoded_subdir}]
+        if not folder_ids:
+            summary["stopped_at"] = "strm"
+            summary["reason"] = "未找到已整理的有番号 / 无番号目录，拒绝全量同步"
+            console.print_json(json.dumps(summary, ensure_ascii=False))
+            raise typer.Exit(code=1)
         with TgtoDriveClient(cfg.tgtodrive) as ttd:
-            summary["ttd_sync"] = ttd.trigger_strm_sync(
-                full=False,
-                folder_ids=folder_ids or None,
-                wait=bool(folder_ids),
-            )
+            sync = ttd.trigger_strm_sync(folder_ids=folder_ids, wait=True)
+        summary["ttd_sync"] = sync
+        if not sync.get("triggered") or not sync.get("confirmed"):
+            summary["stopped_at"] = "strm"
+            summary["reason"] = "TTD 未明确确认 STRM 生成完成，停止元数据处理"
+            console.print_json(json.dumps(summary, ensure_ascii=False))
+            raise typer.Exit(code=1)
         if cfg.scraper.enabled:
-            with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-                summary["scrape"] = pipe.run().to_dict()
+            metadata = MetadataWorkflow(cfg, db).run(
+                cloud_url_resolver=cloud.get_download_url, incremental=True,
+            )
+            if metadata.get("confirmed") and metadata.get("outputs_written") and cfg.emby.enabled:
+                with LocalStrmPipeline(cfg, db) as pipe:
+                    refreshed = pipe.notify_emby_refresh(force=True)
+                metadata["emby_refresh"] = {"submitted": refreshed, "confirmed": False}
+                metadata["emby_refresh_failed"] = not refreshed
+            summary["metadata"] = metadata
+            summary["confirmed"] = bool(metadata.get("confirmed"))
 
     console.print_json(json.dumps(summary, ensure_ascii=False))
 
@@ -167,8 +191,15 @@ def cmd_promote(
     cfg = _boot(config)
     db = StateDatabase(cfg.schedule.state_db_path)
     with LocalStrmPipeline(cfg, db) as pipe:
-        res = pipe.promote_unknown_to_coded(strm_path, code)
-        console.print_json(json.dumps(res.__dict__, ensure_ascii=False))
+        res = pipe.promote_unknown_to_coded(strm_path, code, use_legacy_scraper=False, refresh_emby=False)
+    with GuangyaCloudService(cfg.guangya) as cloud:
+        metadata = MetadataWorkflow(cfg, db).run(
+            cloud_url_resolver=cloud.get_download_url, incremental=True,
+        )
+    if metadata.get("confirmed") and metadata.get("outputs_written") and cfg.emby.enabled:
+        with LocalStrmPipeline(cfg, db) as pipe:
+            metadata["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
+    console.print_json(json.dumps({"promotion": res.__dict__, "metadata": metadata}, ensure_ascii=False))
 
 
 @app.command("serve")
