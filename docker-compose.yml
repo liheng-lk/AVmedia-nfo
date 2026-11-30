@@ -18,6 +18,10 @@ services:
       AVMEDIA_TTD_DB_DIR: "/app/ttd_db"
       AVMEDIA_EMBY_URL: "http://127.0.0.1:8096"
       AVMEDIA_EMBY_API_KEY: "" # 可选：Emby API Key
+      AVMEDIA_MDCZ_URL: "http://127.0.0.1:3838" # 已有 MDCz 服务地址
+      AVMEDIA_MDCZ_API_KEY: "" # MDCz Settings 中创建的 API Key
+      AVMEDIA_MDCZ_LIBRARY_ID: "" # 可选：指定媒体库 ID
+      AVMEDIA_MDCZ_MEDIA_ROOT: "/media/adult" # MDCz 容器内共享媒体路径
       AVMEDIA_PROXY: ""
     volumes:
       - ./config:/app/config

@@ -1,7 +1,7 @@
 name: Workspace review tests
 on:
   push:
-    branches: [review/workspace-v2]
+    branches: [review/workspace-v2, refactor/pipeline-v3]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: workspace-v2-screenshots
+          name: pipeline-v3-screenshots
           path: web-screenshots/*.png
           if-no-files-found: warn
           retention-days: 30

@@ -1,173 +1,146 @@
 # AVmedia-nfo
 
-基于 Docker 的自动化媒体整理与元数据刮削流水线：**网盘整理 → TgtoDrive (TTD) 生成 STRM → 本地 STRM 刮削 / FFmpeg 截图 → Emby/Jellyfin 媒体库**。
+**面向光鸭网盘与 Emby 的媒体资源自动整理工作流。**
 
----
+AVmedia-nfo 不再把每个外部服务拆成互不相干的工具菜单，而是围绕一条完整业务链运行：
 
-## Overview
+**光鸭资源扫描 → 番号识别与分类 → 网盘整理 → TTD 生成 STRM → MDCz / FFmpeg 双路线元数据 → 本地媒体库校验 → Emby 刷新。**
 
-AVmedia-nfo 是一套面向个人媒体库的自动化解决方案，专为「网盘存储 + 本地刮削」场景设计。
+## 1. 业务流程
 
-**核心特点：**
-- 网盘纯净整理：只重命名、分类、小文件过滤，**绝不在网盘写入 NFO 或海报**。
-- 仅刮削本地 STRM：通过 TgtoDrive 生成轻量 STRM 后，在本地完成元数据刮削与海报生成。
-- 有限并发刮削：支持 `max_workers` 配置（默认 4），加速处理。
-- 无编码工作台：无番号视频按原文件主名建目录并保留原始文件名，自动截图 + 待人工完善 + 一键转正。旧版已经改成 video 的文件不会被自动批量重命名。
-- 官方光鸭登录：支持扫码与短信验证码，Token 自动续期。
-- Emby NFO 优先：生成标准 NFO + poster.jpg + fanart.jpg。
-- 单用户登录：管理员模式，支持用户名密码登录。
-- 海报模糊：可选高斯模糊，支持生成模糊版或覆盖原图。
+| 阶段 | 输入 | 处理 | 输出 |
+|---|---|---|---|
+| 01 网盘资源整理 | 光鸭源目录 | 扫描视频、识别有效番号、重命名、分类、归档 | 光鸭「有番号 / 无番号」目录 |
+| 02 STRM 生成 | 整理后的网盘目录 | 调用 TgtoDrive（TTD）目录同步 API | 本地 STRM 文件 |
+| 03A 有效番号 | 有番号 STRM | 调用 MDCz Automation API | 番号元数据、NFO、海报等 |
+| 03B 无有效番号 | 无番号 STRM + 光鸭 file ID | 获取光鸭临时直链，FFprobe 读取媒体参数，FFmpeg 截取关键帧 | 基础 NFO、poster.jpg |
+| 04 媒体库交付 | STRM + NFO + 海报 | 校验输出并请求 Emby 刷新 | Emby 媒体库 |
 
-**适用场景：** 光鸭云盘存储媒体文件 → 本地 Emby 海报墙。
+### 番号分类规则
 
----
+- 文件名能被 AVmedia 的番号解析规则识别，归入「有番号」。
+- 未能识别有效番号，归入「无番号」。这代表没有可用番号，不代表视频文件损坏或资源无效。
+- **番号识别成功不等于 MDCz 刮削成功**。识别状态、元数据处理状态和最终资产完整度分别记录。
+- 网盘原文件不上传 NFO、海报或 Fanart；所有媒体元数据只写入本地共享媒体目录。
 
-## 核心设计约束
+### 有效番号：交给 MDCz
 
-1. **网盘纯净整理**：只在光鸭云盘执行小文件过滤、编号标准化重命名与目录分类归档，**绝不在网盘生成或上传任何 NFO 与海报图片**。
-2. **仅刮削本地 STRM**：所有元数据刮削、封面裁切与无编码关键帧截图均针对本地 `.strm` 目录执行，**不下载完整原视频、不改动网盘源文件**。
-3. **光鸭官方 API 认证**：内置光鸭官方 OAuth 设备码**扫码登录**与**短信验证码登录**（基于官方 `account.guangyapan.com` 接口与 `guangyaclient`），支持 `refresh_token` 自动无感续期。
-4. **TgtoDrive (TTD) 联动**：由 TgtoDrive 负责光鸭目录全量与增量 `.strm` 生成（`/playgy/{file_id}` 302 直链播放），支持 OpenAPI 触发与共享卷增量扫描。
-5. **Emby NFO 读取器优先兼容**：生成的 `<同名>.nfo`、`poster.jpg`、`fanart.jpg` 完全符合 Emby / Jellyfin NFO 标准。
+AVmedia 只负责将「有番号」目录提交给 MDCz，不再重复实现一套与 MDCz 并行的番号刮削引擎。
 
----
+MDCz 连接使用：
+- POST /api/automation/scrape/start
+- GET /api/automation/library/recent
 
-## 最终输出目录结构
+通过 API Key 认证，并可指定 MDCz 媒体库 ID。为保留 TTD 已生成的 STRM，MDCz 媒体库建议设置为 **就地处理（inPlace）**，让 NFO 与海报写入 STRM 所在目录，不要将资源移动到另一个输出目录。MDCz 媒体库源目录必须能访问同一份共享文件。
 
-```text
-/media/adult/
-├── 有编码/
-│   ├── SSIS-123/
-│   │   ├── SSIS-123.strm
-│   │   ├── SSIS-123.nfo
-│   │   ├── poster.jpg
-│   │   └── fanart.jpg
-│   └── FC2-1234567/
-│       ├── FC2-1234567.strm
-│       ├── FC2-1234567.nfo
-│       ├── poster.jpg
-│       └── fanart.jpg
-└── 无编码/
-    ├── 原始文件名/
-    │   ├── 原始文件名.strm
-    │   ├── 原始文件名.nfo
-    │   └── poster.jpg
-    └── ...
-```
+### 无有效番号：FFmpeg / FFprobe
 
----
+1. 从 STRM 地址中提取光鸭 file_id。
+2. 使用光鸭官方 API 获取临时签名直链。
+3. FFprobe 读取视频时长、分辨率、编码、码率、帧率、音频与字幕流信息。
+4. FFmpeg 从视频中选择有效关键帧，生成 poster.jpg。
+5. 生成基础 Emby NFO，写入文件名、时长及可读取的媒体技术信息，并标记为「待人工完善」。
 
-## 快速开始（Docker Compose 单文件部署）
+不下载完整视频，不修改网盘源文件。直链无法获取时会记录失败原因，不伪造截图或元数据。
 
-两种部署均默认使用 Docker Hub 镜像 `liheng6668/avmedia-nfo:latest`。只需下载或复制对应的 Compose 文件，直接编辑其中的 `environment`、`volumes` 和 `image`，无需 .env、源码或预先创建配置文件。运行时配置、数据库和日志仍会自动生成并持久化。
+## 2. Web 控制台
 
-| 部署方式 | Compose 文件 | 服务 |
-| --- | --- | --- |
-| 独立版（已有 TTD / Emby 推荐） | [docker-compose.standalone.yml](docker-compose.standalone.yml) | AVmedia-nfo |
-| 完整版（全新部署） | [docker-compose.yml](docker-compose.yml) | AVmedia-nfo + TgtoDrive + Emby |
+控制台按业务而非服务拆分为四个入口：
 
-### 1. 独立版
+- **处理工作台**：从网盘整理开始，按顺序执行 STRM、元数据和 Emby 交付；每一步有独立执行按钮，也支持完整流程。
+- **资源清单**：集中查看全部资源、有效番号、无有效番号及元数据不完整项目。
+- **任务中心**：统一查看任务历史、阶段事件、逐项结果和系统日志。
+- **系统设置**：集中管理光鸭登录、TTD、MDCz、Emby 和共享目录映射。
 
-下载 docker-compose.standalone.yml，直接修改：
+任务状态、任务摘要和结构化事件持久化在 SQLite state.db，不会只依赖浏览器当前页面的临时状态。
 
-- `environment.AVMEDIA_WEB_PASSWORD`：首次登录前必须设置独立强密码。
-- `AVMEDIA_TTD_URL`、`AVMEDIA_TTD_USER`、`AVMEDIA_TTD_PASSWORD`：已有 TTD 的服务地址及登录凭据；也可在运行时配置中设置 OpenAPI token。
-- `AVMEDIA_EMBY_URL`、`AVMEDIA_EMBY_API_KEY`：已有 Emby 的连接信息（联动可选，需在配置中启用）。
-- `volumes`：将 /app/ttd_db 左侧改为已有 TTD 的 /app/db 对应宿主机实际目录，将 /media/adult 左侧改为已有 TTD 和 Emby 共享的宿主机媒体目录。不要误用新建空目录。
+## 3. 共享目录映射
 
-```bash
+三个以上容器应指向同一个宿主机媒体目录。容器内路径允许不同，但必须分别配置正确。
+
+| 服务 | 容器内路径 | 用途 |
+|---|---|---|
+| AVmedia-nfo | /media/adult | 扫描 STRM、写入无番号 NFO/海报 |
+| TgtoDrive | /app/strm | 生成 STRM |
+| MDCz | /media/adult | 读取有番号 STRM 并就地写入 NFO/海报 |
+| Emby | /media/adult | 扫描与播放 |
+
+示例宿主机目录可以是 /volume1/media/adult；四个容器都应挂载该目录，而不是各自创建独立空目录。若 MDCz 使用不同容器路径，请在 Web「系统设置」填写 MDCz 看到的根路径，并在 MDCz 自身配置好相应的路径映射。
+
+**只凭 Emby API 返回的库路径无法证明 Docker 实际挂载相同**，最终仍需核对 Compose 的 volumes。
+
+## 4. 配置 MDCz
+
+1. 在 MDCz 中创建或选择媒体库。
+2. 媒体库源目录应包含 AVmedia/TTD 生成的「有番号」STRM。
+3. 将媒体库整理模式设为 inPlace（就地处理），避免 MDCz 将现有 STRM 移走或复制到另一套目录。
+4. 在 MDCz 设置中创建 API Key。
+5. 在 AVmedia「系统设置」填写 MDCz 地址、API Key、媒体库 ID（可选）和 MDCz 容器内媒体根路径。
+6. 点击「测试 MDCz API」，通过后回到处理工作台执行元数据处理。
+
+MDCz 官方项目及 API 说明：
+- https://github.com/ShotHeadman/mdcz
+- https://github.com/ShotHeadman/mdcz/blob/main/apps/server/README.md
+
+## 5. Docker 部署
+
+镜像：liheng6668/avmedia-nfo:latest
+
+### 独立版（已有 TTD / MDCz / Emby）
+
+修改 docker-compose.standalone.yml：
+- AVMEDIA_WEB_PASSWORD：必须设置控制台管理员密码。
+- AVMEDIA_TTD_URL、AVMEDIA_TTD_USER、AVMEDIA_TTD_PASSWORD：已有 TTD 服务地址与凭据。
+- AVMEDIA_MDCZ_URL、AVMEDIA_MDCZ_API_KEY：已有 MDCz 服务地址与 API Key。
+- AVMEDIA_MDCZ_MEDIA_ROOT：MDCz 容器看到的共享媒体根路径。
+- AVMEDIA_EMBY_URL、AVMEDIA_EMBY_API_KEY：Emby 服务地址和 API Key。
+- volumes：将 AVmedia 的 /media/adult 映射到已有 TTD、MDCz、Emby 使用的同一宿主机目录。
+
+启动：
+
+~~~bash
 docker compose -f docker-compose.standalone.yml config --quiet
 docker compose -f docker-compose.standalone.yml pull
 docker compose -f docker-compose.standalone.yml up -d
-```
+~~~
 
-独立版不会创建或重启 TTD / Emby。使用 host 网络，127.0.0.1 指 NAS 本机；其他主机填写可达地址。
+独立版不会创建或重启 TTD、MDCz、Emby。
 
-### 2. 完整版
+### 完整版（AVmedia + TTD + Emby）
 
-下载 docker-compose.yml，直接编辑 environment。启动前必须设置 `AVMEDIA_WEB_PASSWORD` 和 `AVMEDIA_TTD_PASSWORD`，两者使用不同强密码。TTD 服务的账号密码通过 YAML 锚点自动复用 AVmedia-nfo 中的 TTD 配置，无需重复填写。密码默认留空是模板占位，不应直接启动未配置密码的完整部署。
+修改 docker-compose.yml，设置控制台密码、TTD 密码和宿主机媒体目录。MDCz 仍作为独立服务接入，不会被本 Compose 自动创建。
 
-如需修改 volumes，三个服务应共享同一个宿主机媒体目录，AVmedia-nfo 和 TTD 的数据库挂载源也应一致。已有同名容器或端口冲突时请选独立版。
-
-```bash
+~~~bash
 docker compose config --quiet
 docker compose pull
 docker compose up -d
-```
+~~~
 
-完整部署使用 host 网络，默认端口如下。修改 AVmedia-nfo 中的连接 URL 不会修改第三方服务的监听端口。
+访问：http://NAS_IP:8090
 
-| 服务 | 默认访问地址 |
-| --- | --- |
-| AVmedia-nfo 控制台 | http://NAS_IP:8090 |
-| TgtoDrive | http://NAS_IP:12366 |
-| Emby | http://NAS_IP:8096 |
+首次运行先登录光鸭，在处理工作台设置源目录与整理目标，执行「扫描识别 / 预览」，确认分类无误后再执行实际整理。
 
-两种版本首次启动均可自动生成 config/config.yaml。首次整理前务必启用 organize.dry_run: true 并核对网盘路径。Emby 媒体库需自行添加 /media/adult，联动需设置 API Key、库 ID 并启用。请勿将填入真实密码的 Compose 文件提交到公开仓库；密码包含美元符号时按 Compose 规则使用双美元符号转义。
+## 6. 自动任务
 
----
+自动任务默认关闭：
+- TTD 增量同步 STRM：可设置分钟间隔。
+- 增量元数据处理：有番号走 MDCz，无番号走 FFmpeg/FFprobe。
 
-## 配置教程
+定时任务和手动任务共用全局任务锁，避免并发移动文件或重复写入。自动处理只作用于本地 STRM，不会自动清理光鸭源根目录。网盘整理仍建议手动预览后执行。
 
-完整配置说明请查看：**[docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md)**
+## 7. 开发与测试
 
-主要包含：
-- 单用户登录（管理员模式）配置
-- 海报模糊选项
-- 网盘整理、刮削、Emby 等全部参数说明
-- 环境变量与常见问题
-
----
-
-## Docker 镜像发布与更新
-
-默认镜像：`liheng6668/avmedia-nfo:latest`，GHCR 备用镜像：`ghcr.io/liheng-lk/avmedia-nfo:latest`（直接修改 Compose 中的 image 切换）。
-
-```bash
-# 独立版仅更新 AVmedia-nfo
-docker compose -f docker-compose.standalone.yml pull avmedia-manager
-docker compose -f docker-compose.standalone.yml up -d avmedia-manager
-
-# 完整版仅更新 AVmedia-nfo，不重建 TTD / Emby
-docker compose pull avmedia-manager
-docker compose up -d avmedia-manager
-
-# 本地开发（需源码）
-docker build -t avmedia-nfo:local .
-# 将 Compose 中 avmedia-manager 的 image 改为 avmedia-nfo:local
-docker compose -f docker-compose.standalone.yml up -d
-```
-
-GitHub Actions 在 main 更新后执行测试，通过后构建 linux/amd64 和 linux/arm64 并同时发布 Docker Hub 与 GHCR。推送 v* 标签时发布版本标签。仓库维护者需设置 DOCKERHUB_USERNAME 和具备读写权限的 DOCKERHUB_TOKEN；普通部署用户无需设置这些 Secrets。公开镜像可直接拉取。
-
-## 本地开发与测试
-
-```bash
+~~~bash
 pip install -e ".[dev]"
-pytest -v
-```
+pytest -q
+~~~
 
----
+仓库工作流会检查 Python 测试、Compose 语法和 Web JavaScript，并运行真实 Chromium 页面测试、上传界面截图供审核。
 
-## 注意事项
+## 8. 安全与数据
 
-- 刮削并发度可在 `config.yaml` 的 `scraper.max_workers` 中调整（建议 3-6）。
-- 首次运行建议先开启 `organize.dry_run: true` 预览整理计划。
-- 无编码视频可通过 Web 控制台「待人工完善」工作台进行识图与转正。
-- 登录与模糊详细配置请参见 [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md)。
-
-## Web 控制台配置
-
-登录后台后进入「配置」，可选择多个光鸭源目录、一个整理目标目录以及已挂载的本地 STRM 目录，填写 TTD、Emby 和光鸭客户端配置并执行连接测试。光鸭登录页显示真实接口返回的昵称或账号 ID；没有返回昵称时不会编造。Compose 中的集成环境变量作为初始配置，第一次通过 Web 保存后以持久化配置为准；Web 管理员登录账号密码仍由 Compose 环境变量优先控制。修改宿主机挂载仍需修改 Compose。连接测试不触发媒体整理或刷新。
-
-## 实时任务进度
-
-总览支持单独生成 STRM（TTD）、提取缺失海报、生成缺失 NFO。任务面板每 2 秒获取当前阶段、已处理数量、正在处理文件、最近 300 条操作结果及失败原因；实时日志显示最近 300 条记录。独立输出不移动 STRM，不覆盖已存在的文件。TTD 只有 API 明确返回成功完成时才能确认同步结束，否则显示已提交或未知状态，全流程暂停后续刮削。进度面板为当前 Web 进程内的手动任务，重启后清空；历史日志仍可从挂载日志目录查看。
-
-### 分阶段工作台
-
-网盘整理、STRM 生成、STRM 刮削、Emby 联动分别有独立导航和对应设置、执行按钮及共享实时任务监控。TTD 整理目录模式仅同步目标库下有番号/无番号目录，失败不会自动回退到全局同步；同步前验证 TTD API 与光鸭登录状态，结束后显示本地 STRM/NFO/海报统计。TTD 配置任务模式只提交请求，不宣称全量重建。Emby 支持独立刷新请求和输出完成后自动联动，API 接受请求不等于媒体库扫描完成。
-
-### 自动任务与共享媒体库
-
-自动任务默认关闭；Web 配置可以启用 TTD 定时同步、仅有番号定期增量刮削，统一任务锁避免与手动任务并发。无番号直链提取为手动操作。旧版 Cron 配置不再自动触发网盘移动；需要重新在 Web 开启自动任务。三个服务应映射同一宿主机目录；Emby 通过 API 验证媒体库路径，不能证明真实宿主机挂载相同。空目录仅清理本次成功处理后重新确认为空的源子目录，保护源根目录与目标目录。
+- 管理员密码、光鸭 Token、TTD Token、MDCz API Key、Emby API Key 不要提交到公开仓库。
+- config/config.yaml、data/、logs/ 应持久化挂载。
+- 网盘整理涉及移动或重命名，首次必须先预览。
+- TTD 请求已接受不代表 STRM 已生成完成；只有收到明确完成状态才允许后续自动阶段继续。
+- MDCz 任务完成后还要核对 NFO 与海报是否落盘。

@@ -141,16 +141,28 @@ scraper:
   unknown_default_plot: "未知"
   unknown_pending_tag: "待人工完善"
 
+mdcz:
+  enabled: false
+  base_url: "http://127.0.0.1:3838"
+  api_key: ""
+  library_id: ""
+  media_root: "/media/adult" # MDCz 容器内看到的媒体根目录
+  request_timeout_sec: 15
+  task_timeout_sec: 1800
+
 emby:
   enabled: false
   server_url: "http://127.0.0.1:8096"
   api_key: ""
   library_id: ""
+  media_path: "/media/adult"
 
 schedule:
   enable_scheduler: false
-  organize_cron: "0 */6 * * *"
-  scrape_cron: "20 */2 * * *"
+  auto_strm_sync: false
+  sync_interval_min: 30
+  auto_scrape: false
+  scrape_interval_min: 10
   web_host: "0.0.0.0"
   web_port: 8090
   # 单用户登录（管理员模式）
