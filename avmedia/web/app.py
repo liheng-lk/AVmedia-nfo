@@ -706,29 +706,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
     def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
-            cfg = get_cfg()
-            db = get_db(cfg)
-            cloud_ctx: Optional[GuangyaCloudService] = None
-            try:
-                resolver = None
-                auth = GuangyaAuthenticator(cfg.guangya)
-                has_creds = auth.creds.is_configured
-                auth.close()
-                if has_creds and cfg.scraper.guangya_direct_url_fallback:
-                    cloud_ctx = GuangyaCloudService(cfg.guangya)
-                    resolver = cloud_ctx.get_download_url
-
-                with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
-                    result = pipe.run(incremental=req.incremental, progress=progress.emit, scope=req.scope).to_dict()
-                    result["emby_refresh_failed"] = bool(cfg.emby.enabled and (result["coded_scraped"] + result["uncoded_processed"]) and not result["emby_refreshed"])
-                    return result
-            finally:
-                if cloud_ctx is not None:
-                    cloud_ctx.close()
-
-        label = "阶段三：本地 STRM 刮削"
-        return _run_background(label, _job)
+        # Backwards-compatible endpoint: coded media now goes through MDCz and
+        # uncoded media through the Guangya direct-link FFmpeg/FFprobe branch.
+        return workflow_metadata()
 
     def _trigger_output(mode: str, req: OutputTaskRequest) -> Dict[str, Any]:
         def _job() -> Dict[str, Any]:
@@ -771,37 +751,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
     def trigger_full_pipeline() -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
-            cfg = get_cfg()
-            db = get_db(cfg)
-            out: Dict[str, Any] = {}
-            folder_ids: list[str] = []
-            with GuangyaCloudService(cfg.guangya) as cloud:
-                if cfg.organize.enabled:
-                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run(progress=progress.emit)
-                    out["organize"] = org_rep.to_dict()
-                    folder_ids = list(org_rep.top_dir_ids.values())
-                    if org_rep.dry_run:
-                        progress.emit("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
-                        return out
-                if out.get("organize", {}).get("errors"):
-                    progress.emit("message", detail="网盘整理存在失败项，停止后续操作")
-                    return out
-                out["ttd_sync"] = _sync_ttd(cfg, "organized", cloud)
-                if not out['ttd_sync'].get('confirmed') or not out['ttd_sync'].get('triggered'):
-                    progress.emit('message', detail='TTD 未确认同步完成，暂停后续刮削；请在 TTD 确认后手动启动刮削')
-                    out['scrape'] = {'skipped': True, 'reason': 'TTD 未确认完成'}
-                    return out
-                if cfg.scraper.enabled:
-                    with LocalStrmPipeline(
-                        cfg, db, guangya_url_resolver=cloud.get_download_url
-                    ) as pipe:
-                        out["scrape"] = pipe.run(incremental=True, scope="coded", progress=progress.emit).to_dict()
-                        sr = out["scrape"]
-                        sr["emby_refresh_failed"] = bool(cfg.emby.enabled and (sr["coded_scraped"] + sr["uncoded_processed"]) and not sr["emby_refreshed"])
-            return out
-
-        return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)
+        # Keep the old URL, but route it through the new MDCz/FFmpeg workflow.
+        return workflow_run_all()
 
     # ------------------------------------------------------------------
     # Pending Unknowns Workbench ("待人工完善" 列表、海报预览、whos.tv 识图辅助、手动补番号)
@@ -867,10 +818,24 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def scheduler_tick(now=None):
         now = time.monotonic() if now is None else now
         cfg = get_cfg().schedule
+        def run_metadata_automatically():
+            def job():
+                current = get_cfg()
+                db = get_db(current)
+                with GuangyaCloudService(current.guangya) as cloud:
+                    result = MetadataWorkflow(current, db).run(
+                        cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True
+                    )
+                    if result.get("confirmed") and current.emby.enabled:
+                        with LocalStrmPipeline(current, db) as pipe:
+                            result["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
+                    return result
+            return _run_background("自动媒体元数据处理", job, workspace="metadata")
+
         options = [("sync", cfg.auto_strm_sync, cfg.sync_interval_min,
                     lambda: trigger_ttd_sync(TtdSyncRequest(mode="organized"))),
-                   ("scrape", cfg.auto_scrape, cfg.scrape_interval_min,
-                    lambda: trigger_scrape(ScrapeTaskRequest(incremental=True, scope="coded")))]
+                   ("metadata", cfg.auto_scrape, cfg.scrape_interval_min,
+                    run_metadata_automatically)]
         for name, enabled, interval, run in options:
             if not cfg.enable_scheduler or not enabled:
                 next_due.pop(name, None)
