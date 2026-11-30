@@ -27,7 +27,9 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
     assert client.get("/api/health").status_code == 200
     html_resp = client.get("/")
     assert html_resp.status_code == 200
-    assert "AVmedia-nfo · 控制台" in html_resp.text
+    assert "AVmedia Studio" in html_resp.text
+    assert "媒体整理工作台" in html_resp.text
+    assert "page-workflow" in html_resp.text
 
     # Protected API rejects missing token
     assert client.get("/api/status").status_code == 401
@@ -45,6 +47,9 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
     )
     assert tk_resp.status_code == 200
     assert client.get("/api/status", headers=headers).json()["guangya"]["configured"] is True
+
+    # Workflow execution requires explicit preview confirmation.
+    assert client.post("/api/tasks/pipeline", headers=headers, json={}).status_code == 400
 
     # Config read & update roundtrip
     read_cfg = client.get("/api/config", headers=headers).json()
