@@ -607,7 +607,7 @@ function renderProgress(data){
     const time=document.createElement("time");time.textContent=item.time||"";
     const mark=document.createElement("i");mark.className="activity-mark";
     const msg=document.createElement("div");msg.className="message";
-    msg.textContent=(item.phase||"")+" · "+(item.file||item.detail||item.action||item.event||"");
+    msg.textContent=[item.phase,item.file,item.action,item.detail].filter(Boolean).join(" · ")||item.event||"";
     row.append(time,mark,msg);host.append(row);
   });
 }
@@ -691,7 +691,7 @@ async function loadRunEvents(runId){
       const type=document.createElement("div");type.className="event-type";type.textContent=event.event.toUpperCase();
       const msg=document.createElement("div");msg.className="event-msg";
       const p=event.payload||{};
-      msg.textContent=p.detail||p.phase||p.file||p.message||JSON.stringify(p);
+      msg.textContent=[p.phase,p.file,p.action,p.detail,p.message].filter(Boolean).join(" · ")||JSON.stringify(p);
       row.append(time,type,msg);host.append(row);
     });
   }catch(e){toast(e.message);}
