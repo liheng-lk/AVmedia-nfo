@@ -29,7 +29,7 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
     assert html_resp.status_code == 200
     assert "AVmedia Studio" in html_resp.text
     assert "媒体整理工作台" in html_resp.text
-    assert "page-workflow" in html_resp.text
+    assert all(zone in html_resp.text for zone in ("input-zone", "process-zone", "output-zone"))
 
     # Protected API rejects missing token
     assert client.get("/api/status").status_code == 401

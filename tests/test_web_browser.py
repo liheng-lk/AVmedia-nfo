@@ -68,6 +68,66 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 page.screenshot(path=str(shots / "02-settings.png"), animations="disabled")
                 page.get_by_role("button", name="关闭").click()
 
+                # Simulated provider responses: exercise real UI interactions without moving cloud files.
+                preview_data = {"dry_run": True, "scanned_videos": 240, "organized_coded": 183,
+                                "organized_uncoded": 57, "errors": 0, "deleted_small": 0,
+                                "actions": [{"original_name":"sample-001.mp4","code":"DEMO-001","action":"organize_coded",
+                                             "target_rel_dir":"有番号/DEMO-001","new_name":"DEMO-001.mp4"}]}
+                fixture = {"mode":"idle"}
+                def task_response(route):
+                    mode = fixture["mode"]
+                    p = {"phase":"", "state":"idle","total":None,"processed":0,"success":0,"errors":0,"stages":[],"items":[]}
+                    result = None
+                    if mode == "preview_running":
+                        p.update(phase="光鸭网盘整理预览",state="running",total=240,processed=60,success=60)
+                    if mode == "preview_done":
+                        p.update(phase="光鸭网盘整理预览",state="finished",total=240,processed=240,success=240)
+                        result={"task":"阶段一：光鸭网盘整理 (演练)","task_id":"preview-1","ok":True,"data":preview_data}
+                    if mode == "run_done":
+                        p.update(phase="无番号 · FFmpeg",state="finished",total=57,processed=57,success=57)
+                        result={"task":"全流程流水线","task_id":"run-1","ok":True,
+                                "data":{"organize":{**preview_data,"dry_run":False},"ttd_sync":{"triggered":True,"confirmed":True,"local_delta":240},
+                                        "mdcz":{"status":"completed","confirmed":True},"uncoded":{"success":57,"errors":0},"emby_refreshed":True}}
+                    route.fulfill(json={"busy":mode=="preview_running","task":{"last_result":result},
+                                        "progress":p,"latest_workflow":result if mode=="run_done" else None})
+                page.route("**/api/tasks/progress",task_response)
+                def submit_preview(route):
+                    fixture["mode"]="preview_running"
+                    route.fulfill(json={"started":True,"task_id":"preview-1"})
+                page.route("**/api/tasks/organize",submit_preview)
+                def submit_run(route):
+                    fixture["mode"]="run_done"
+                    route.fulfill(json={"started":True,"task_id":"run-1"})
+                page.route("**/api/tasks/pipeline",submit_run)
+                page.route("**/api/dashboard",lambda route:route.fulfill(json={"cloud":{"ok":True,"nickname":"测试账号"},
+                    "ttd":{"reachable":True},"mdcz":{"ok":True},"emby":{"authorized":True,"movies":1120},
+                    "local":{"exists":True,"path":"/media/adult","strm":1240,"nfo":1183,"poster":1170},
+                    "scheduler":{"pipeline":{"enabled":False}},"time":"12:00:00"}))
+                page.evaluate("refreshDashboard()")
+                page.locator("#sourceDirs").fill("/待整理/示例")
+                page.locator("#targetDir").fill("/整理完成")
+                page.get_by_role("button", name="扫描与预览").click()
+                playwright.expect(page.locator("#previewTag")).to_have_text("扫描中")
+                assert page.locator("#runBtn").is_disabled()
+                fixture["mode"]="preview_done"
+                playwright.expect(page.locator("#mTotal")).to_have_text("240",timeout=8000)
+                playwright.expect(page.locator("#mCoded")).to_have_text("183")
+                playwright.expect(page.locator("#mUncoded")).to_have_text("57")
+                playwright.expect(page.locator("#mStrm")).to_have_text("1,240")
+                assert page.locator("#runBtn").is_enabled()
+                page.screenshot(path=str(shots / "05-preview-demo.png"), animations="disabled")
+                page.locator(".result-section").first.get_by_role("button",name="明细").click()
+                playwright.expect(page.locator("#previewRows")).to_contain_text("sample-001.mp4")
+                page.locator("#detailDialog").get_by_role("button",name="关闭").click()
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.locator("#runBtn").click()
+                playwright.expect(page.locator("#rStrm")).to_have_text("240 项",timeout=8000)
+                playwright.expect(page.locator("#rEmby")).to_have_text("已提交刷新")
+                playwright.expect(page.locator("#mCoded")).to_have_text("183")
+                page.screenshot(path=str(shots / "06-result-demo.png"), animations="disabled")
+                page.locator("#sourceDirs").fill("/另一个目录")
+                assert page.locator("#runBtn").is_disabled()
+
                 page.get_by_role("button", name="查看日志").click()
                 page.get_by_role("heading", name="任务日志", exact=True).wait_for()
                 page.screenshot(path=str(shots / "03-task-center.png"), animations="disabled")
