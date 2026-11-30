@@ -98,3 +98,27 @@ def test_strm_inventory_ignores_hidden_and_quarantine_folders(tmp_path):
     inventory=MetadataWorkflow(cfg,StateDatabase(tmp_path/"state.db")).inventory()
     assert inventory["total"]==1
     assert inventory["coded"]==1
+
+
+def test_inventory_respects_mdc_z_follow_video_assets_in_shared_folder(tmp_path):
+    root=tmp_path/"media"
+    folder=root/"有番号"/"SSIS-123"
+    folder.mkdir(parents=True)
+    first=folder/"SSIS-123.strm"
+    second=folder/"SSIS-123-alt.strm"
+    first.write_text("http://ttd.test/playgy/1960000000000000001",encoding="utf-8")
+    second.write_text("http://ttd.test/playgy/1960000000000000002",encoding="utf-8")
+    # Fixed folder-level artwork must not be attributed to both files.
+    (folder/"movie.nfo").write_text("<movie/>",encoding="utf-8")
+    (folder/"poster.jpg").write_bytes(b"shared-poster")
+    cfg=AppConfig()
+    cfg.scraper.strm_library_dir=str(root)
+    db=StateDatabase(tmp_path/"state.db")
+    inventory=MetadataWorkflow(cfg,db).inventory()
+    assert sum(item["status"]=="ready" for item in inventory["items"])==0
+    (folder/"SSIS-123.nfo").write_text("<movie/>",encoding="utf-8")
+    (folder/"SSIS-123-poster.jpg").write_bytes(b"per-video-poster")
+    inventory=MetadataWorkflow(cfg,db).inventory()
+    by_name={Path(item["path"]).name:item for item in inventory["items"]}
+    assert by_name["SSIS-123.strm"]["status"]=="ready"
+    assert by_name["SSIS-123-alt.strm"]["status"]!="ready"
