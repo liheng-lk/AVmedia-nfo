@@ -94,7 +94,7 @@ a{color:inherit;text-decoration:none}
 .input:focus,.textarea:focus,.select:focus{border-color:rgba(120,226,207,.65);box-shadow:0 0 0 3px rgba(120,226,207,.08)}
 .textarea{resize:vertical;min-height:64px;line-height:1.6}
 .input-row{display:flex;gap:7px}
-.input-row .input{flex:1}
+.input-row .input{flex:1}.input-row>.textarea{flex:1;min-width:0}.input-row>.btn{flex:none;min-width:58px;white-space:nowrap}
 .stage-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:13px}
 .inline-note{font-size:10px;color:var(--muted);margin-top:8px}
 .inline-summary{margin-top:12px;padding:10px 12px;border:1px solid rgba(120,226,207,.13);border-radius:10px;background:rgba(120,226,207,.045);font-size:11px;color:#b8d3d0;display:none}
@@ -166,6 +166,11 @@ a{color:inherit;text-decoration:none}
 .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .settings-card{border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,rgba(17,27,39,.96),rgba(12,20,29,.96));padding:18px;min-width:0}
 .settings-card h3{font-size:13px;margin:0 0 4px}
+.cloud-settings{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:22px;align-items:center}
+.cloud-settings h3,.cloud-settings>.desc,.cloud-settings>.qr-panel,.cloud-settings>details,.cloud-settings>.status-message{grid-column:1/-1}
+.cloud-settings>.field{margin-bottom:0}
+.cloud-settings>.stage-actions{margin-top:0;align-self:center}
+@media(max-width:620px){.cloud-settings{grid-template-columns:1fr}.cloud-settings>.field,.cloud-settings>.stage-actions{grid-column:1/-1}}
 .settings-card .desc{font-size:10px;color:var(--muted);margin:0 0 15px}
 .settings-card .field{margin-bottom:12px}
 .settings-card .field:last-child{margin-bottom:0}
@@ -340,7 +345,7 @@ body.light pre.json-view{background:#f5f8fa;color:#405663}
 <section class="page" id="page-settings">
   <div class="page-head"><div><div class="eyebrow">INTEGRATIONS & STORAGE</div><h1>系统设置</h1><p>只配置外部服务、账号与共享目录。业务操作回到处理工作台完成。</p></div><button class="btn" id="btnSaveSettings">保存全部设置</button></div>
   <div class="settings-grid">
-    <section class="settings-card">
+    <section class="settings-card cloud-settings">
       <h3>光鸭网盘账号</h3><p class="desc">网盘整理与无番号直链截图使用此账号。登录信息安全保存在服务端。</p>
       <div class="field"><label>当前账号</label><div class="input" id="gyProfile">尚未读取</div></div>
       <div class="stage-actions"><button class="btn" id="btnStartQr">扫码登录</button><button class="btn secondary" id="btnTestCloud">测试网盘连接</button></div>
@@ -567,7 +572,7 @@ async function refreshOverview(){
     setService("svcTtdState",ttdOk?"在线":"离线",ttdOk?"ok":"warn");
     setText("svcMdczDetail",s.mdcz&&s.mdcz.message?s.mdcz.message:"番号元数据服务");
     setService("svcMdczState",mdczOk?"在线":(state.cfg&&state.cfg.mdcz.enabled?"异常":"未配置"),mdczOk?"ok":(state.cfg&&state.cfg.mdcz.enabled?"warn":""));
-    setText("svcEmbyDetail",s.emby&&s.emby.movies!==null?"电影 "+s.emby.movies+" 部":"媒体库服务");
+    setText("svcEmbyDetail",s.emby&&s.emby.media_items!==null?"媒体 "+s.emby.media_items+" 项":"媒体库服务");
     setService("svcEmbyState",embyOk?"在线":(state.cfg&&state.cfg.emby.api_key?"异常":"未配置"),embyOk?"ok":(state.cfg&&state.cfg.emby.api_key?"warn":""));
     setDot("engineDot",!d.task.running);setText("engineState",d.task.running?"执行中 · "+d.task.current_task:"工作流待命");
     setText("stageOrgState",cloudOk?"网盘已授权":"先完成登录");el("stageOrgState").className="stage-state"+(cloudOk?" ok":" warn");
@@ -578,7 +583,7 @@ async function refreshOverview(){
     setText("ffmpegBranchStatus",stats.uncoded_total+" 项无有效番号资源");
     setText("strmPathView",d.inventory.root);setText("ttdPathView",state.cfg&&state.cfg.tgtodrive.container_strm_dir||"—");
     setText("embyLibraryView",s.emby&&s.emby.libraries&&s.emby.libraries.length?s.emby.libraries.map(x=>x.name).join("、"):(state.cfg&&state.cfg.emby.library_id||"未选择"));
-    setText("embyCountView",stats.emby_movies===null?"—":stats.emby_movies+" 部");
+    setText("embyCountView",stats.emby_media_items===null?"—":stats.emby_media_items+" 项");
     setText("strmNote","本地 STRM "+stats.strm_total+" 个 · 有番号 "+stats.coded_total+" · 无有效番号 "+stats.uncoded_total);
     return d;
   }catch(e){setText("overviewTime","状态读取失败");console.warn(e);}

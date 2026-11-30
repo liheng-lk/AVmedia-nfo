@@ -358,7 +358,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return {"saved": True, "config": validated.model_dump(mode="json")}
 
     def _emby_info(cfg):
-        info = {"reachable": False, "authorized": False, "movies": None, "mapping": None, "libraries": []}
+        info = {"reachable": False, "authorized": False, "movies": None, "media_items": None, "mapping": None, "libraries": []}
         base = cfg.emby.server_url.rstrip("/")
         try:
             if not cfg.emby.api_key:
@@ -376,12 +376,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             locations = [str(loc).rstrip("/") for item in info["libraries"] for loc in item["locations"]]
             expected = cfg.emby.media_path.rstrip("/")
             info["mapping"] = any(expected == loc or expected.startswith(loc + "/") for loc in locations) if locations else None
-            params = {"Recursive": "true", "IncludeItemTypes": "Movie", "Limit": 0}
+            params = {"Recursive": "true", "Limit": 0}
             if cfg.emby.library_id:
                 params["ParentId"] = cfg.emby.library_id
             count = httpx.get(base + "/emby/Items", headers={"X-Emby-Token": cfg.emby.api_key}, params=params, timeout=5.0, follow_redirects=False)
             if count.status_code == 200:
-                info["movies"] = count.json().get("TotalRecordCount")
+                info["media_items"] = count.json().get("TotalRecordCount")
         except Exception:
             logger.debug("Emby 状态查询异常")
         return info
@@ -590,7 +590,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                       "coded_total": inventory["coded"], "uncoded_total": inventory["uncoded"],
                       "coded_ready": inventory["coded_ready"], "uncoded_ready": inventory["uncoded_ready"],
                       "coded_missing": inventory["coded_missing"], "uncoded_missing": inventory["uncoded_missing"],
-                      "emby_movies": emby_status.get("movies")},
+                      "emby_media_items": emby_status.get("media_items")},
             "inventory": {key: inventory[key] for key in ("root","total","coded","uncoded","coded_ready","uncoded_ready","coded_missing","uncoded_missing")},
             "task": dict(task_state), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
