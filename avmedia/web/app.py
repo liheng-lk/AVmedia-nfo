@@ -641,7 +641,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     def _metadata_stage(cfg, db, cloud):
         result = MetadataWorkflow(cfg, db).run(cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True)
-        if result.get("confirmed") and cfg.emby.enabled:
+        if result.get("confirmed") and result.get("outputs_written") and cfg.emby.enabled:
             with LocalStrmPipeline(cfg, db) as pipe:
                 refreshed = pipe.notify_emby_refresh(force=True)
             result["emby_refresh"] = {"submitted": refreshed, "confirmed": False}
@@ -678,7 +678,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 result["metadata"] = MetadataWorkflow(cfg, db).run(
                     cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True
                 )
-                if result["metadata"].get("confirmed") and cfg.emby.enabled:
+                if result["metadata"].get("confirmed") and result["metadata"].get("outputs_written") and cfg.emby.enabled:
                     with LocalStrmPipeline(cfg, db) as pipe:
                         result["metadata"]["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
             result["confirmed"] = bool(result.get("metadata", {}).get("confirmed"))
@@ -826,7 +826,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     result = MetadataWorkflow(current, db).run(
                         cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True
                     )
-                    if result.get("confirmed") and current.emby.enabled:
+                    if result.get("confirmed") and result.get("outputs_written") and current.emby.enabled:
                         with LocalStrmPipeline(current, db) as pipe:
                             result["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
                     return result
