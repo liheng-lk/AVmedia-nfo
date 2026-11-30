@@ -682,18 +682,27 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     progress.emit('message', detail='TTD 未确认同步完成，暂停后续刮削；请在 TTD 确认后手动启动刮削')
                     out['scrape'] = {'skipped': True, 'reason': 'TTD 未确认完成'}
                     return out
-                if not cfg.mdcz.enabled:
-                    raise RuntimeError("尚未启用 MDCz：请在设置中配置 MDCz 地址、Automation API Key 和媒体库路径")
                 if cfg.scraper.enabled:
-                    numbered_path = str(Path(cfg.mdcz.media_root) / "有番号")
-                    progress.emit("phase", phase="有番号 · MDCz", detail="提交有番号目录并等待刮削完成")
-                    with MdcxClient(cfg.mdcz) as mdcz:
-                        out["mdcz"] = mdcz.scrape_directory(numbered_path, progress=progress.emit)
-                    progress.emit("phase", phase="无番号 · FFmpeg", detail="从 STRM 对应的光鸭视频流提取媒体信息与截图")
-                    with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-                        out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit)
-                        if cfg.emby.enabled and out["uncoded"].get("success", 0):
-                            out["emby_refreshed"] = pipe.notify_emby_refresh()
+                    coded_count = int(out.get("organize", {}).get("organized_coded", 0))
+                    uncoded_count = int(out.get("organize", {}).get("organized_uncoded", 0))
+                    if coded_count:
+                        if not cfg.mdcz.enabled:
+                            raise RuntimeError("有番号媒体已整理，但 MDCz 未启用；请配置 Automation API Key 和媒体库路径")
+                        numbered_path = str(Path(cfg.mdcz.media_root) / "有番号")
+                        progress.emit("phase", phase="有番号 · MDCz", detail="提交有番号目录并等待刮削完成")
+                        with MdcxClient(cfg.mdcz) as mdcz:
+                            out["mdcz"] = mdcz.scrape_directory(numbered_path, progress=progress.emit)
+                    else:
+                        out["mdcz"] = {"skipped": True, "reason": "本次没有有番号视频"}
+                    if uncoded_count:
+                        progress.emit("phase", phase="无番号 · FFmpeg", detail="从 STRM 对应的光鸭视频流提取媒体信息与截图")
+                        with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
+                            out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit)
+                    else:
+                        out["uncoded"] = {"skipped": True, "reason": "本次没有无番号视频"}
+                    if cfg.emby.enabled and (coded_count or uncoded_count):
+                        with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
+                            out["emby_refreshed"] = pipe.notify_emby_refresh(force=True)
                 return out
 
         return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)
