@@ -47,7 +47,13 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 page.wait_for_url(f"http://127.0.0.1:{port}/")
                 page.get_by_role("heading", name="媒体整理工作台").wait_for()
                 assert page.locator(".sidebar").count() == 0
+                assert page.locator(".io-layout > .io-zone").count() == 3
                 assert page.locator(".steps .step").count() == 5
+                for heading in ("输入口", "处理口", "结果口"):
+                    assert page.get_by_role("heading", name=heading, exact=True).is_visible()
+                assert page.locator("#runBtn").is_disabled()
+                assert page.locator("#sourceDirs").count() == 1
+                assert page.locator("#targetDir").count() == 1
                 assert page.get_by_role("button", name="扫描与预览").is_visible()
                 assert page.get_by_role("button", name="开始完整整理").is_visible()
                 page.screenshot(path=str(shots / "01-workflow.png"), animations="disabled")
@@ -62,11 +68,12 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 page.screenshot(path=str(shots / "02-settings.png"), animations="disabled")
                 page.get_by_role("button", name="关闭").click()
 
-                page.get_by_role("button", name="任务中心").click()
-                page.get_by_role("heading", name="任务中心").wait_for()
+                page.get_by_role("button", name="查看日志").click()
+                page.get_by_role("heading", name="任务日志", exact=True).wait_for()
                 page.screenshot(path=str(shots / "03-task-center.png"), animations="disabled")
+                page.locator("#detailDialog").get_by_role("button", name="关闭").click()
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.get_by_role("button", name="工作流").click()
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 page.screenshot(path=str(shots / "04-mobile.png"), animations="disabled")
             finally:
                 browser.close()

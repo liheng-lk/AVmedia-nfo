@@ -150,9 +150,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 status_code=409,
                 detail=f"已有任务正在运行中: {task_state.get('current_task')}",
             )
+        task_id = secrets.token_hex(12)
+        task_state["task_id"] = task_id
         task_state["running"] = True
         task_state["current_task"] = task_name
-        workspace = ("organize" if task_name.startswith("阶段一") else "strm" if task_name.startswith("阶段二") else "emby" if task_name.startswith("Emby") else "dashboard" if task_name.startswith("全流程") else "scrape")
+        workspace = ("organize" if task_name.startswith("阶段一") else "strm" if task_name.startswith("阶段二") else "emby" if task_name.startswith("Emby") else "dashboard" if task_name.startswith(("全流程", "增量媒体工作流")) else "scrape")
         task_state["workspace"] = workspace
         task_state["last_result"] = None
         progress.reset()
@@ -165,14 +167,14 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 def has_errors(value):
                     return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or value.get("emby_refresh_failed") is True or value.get("emby_refreshed") is False and "ttd_sync" in value or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape", "mdcz", "uncoded")))
                 failed = has_errors(res)
-                task_state["last_result"] = {"task": task_name, "ok": not failed, "data": res}
+                task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": not failed, "data": res}
                 pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False or (res.get("mdcz") or {}).get("confirmed") is False)
                 progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished",
                               detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.exception("后台任务 [%s] 执行失败", task_name)
-                task_state["last_result"] = {"task": task_name, "ok": False, "error": str(exc)}
+                task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": False, "error": str(exc)}
                 progress.emit("finish", state="error", detail=str(exc))
             finally:
                 task_state["running"] = False
@@ -181,7 +183,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 task_lock.release()
 
         Thread(target=_worker, daemon=True).start()
-        return {"started": True, "task": task_name}
+        return {"started": True, "task": task_name, "task_id": task_id}
 
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
@@ -800,7 +802,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         selected = {"task": dict(task_state), "progress": progress.snapshot()}
         if workspace in {"organize","strm","scrape","emby"} and task_state.get("workspace") != workspace:
             selected = workspace_history.get(workspace) or {"task":{"running":False,"current_task":"","last_result":None},"progress":TaskProgress().snapshot()}
-        return {**selected, "busy": bool(task_state["running"]), "active_task": task_state["current_task"]}
+        latest_workflow = workspace_history.get("dashboard", {}).get("task", {}).get("last_result")
+        return {**selected, "latest_workflow": latest_workflow, "busy": bool(task_state["running"]), "active_task": task_state["current_task"]}
 
     def scheduler_tick(now=None):
         now = time.monotonic() if now is None else now
