@@ -80,3 +80,21 @@ def test_metadata_workflow_dispatches_coded_to_mdcz_uncoded_to_ffmpeg(tmp_path,m
     assert result["ffmpeg"]["success"]==1
     assert calls==[("mdcz-submit","/mdcz/library/有番号"),("ffmpeg","uncoded")]
     assert db.get_strm_record(coded_strm)["status"]=="ok"
+
+
+def test_strm_inventory_ignores_hidden_and_quarantine_folders(tmp_path):
+    root=tmp_path/"media"
+    active=root/"有番号"/"SSIS-123"
+    quarantined=root/".ttd-strm-quarantine"/"QID-1"
+    hidden=root/".cache"/"old"
+    active.mkdir(parents=True)
+    quarantined.mkdir(parents=True)
+    hidden.mkdir(parents=True)
+    (active/"SSIS-123.strm").write_text("http://ttd.test/playgy/1960000000000000001",encoding="utf-8")
+    (quarantined/"SSIS-123.strm").write_text("http://ttd.test/playgy/1960000000000000002",encoding="utf-8")
+    (hidden/"SSIS-123.strm").write_text("http://ttd.test/playgy/1960000000000000003",encoding="utf-8")
+    cfg=AppConfig()
+    cfg.scraper.strm_library_dir=str(root)
+    inventory=MetadataWorkflow(cfg,StateDatabase(tmp_path/"state.db")).inventory()
+    assert inventory["total"]==1
+    assert inventory["coded"]==1
