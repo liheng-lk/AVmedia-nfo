@@ -688,12 +688,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     result["stopped_at"] = "strm"
                     result["reason"] = "TTD 尚未确认 STRM 生成完成，后续阶段已停止"
                     return result
-                result["metadata"] = MetadataWorkflow(cfg, db).run(
-                    cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True
-                )
-                if result["metadata"].get("confirmed") and result["metadata"].get("outputs_written") and cfg.emby.enabled:
-                    with LocalStrmPipeline(cfg, db) as pipe:
-                        result["metadata"]["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
+                result["metadata"] = _metadata_stage(cfg, db, cloud)
             result["confirmed"] = bool(result.get("metadata", {}).get("confirmed"))
             return result
         return _run_background("完整媒体处理流水线", job, workspace="dashboard")
