@@ -121,7 +121,7 @@ a{color:inherit;text-decoration:none}
 .service-state.ok{color:var(--good)}
 .service-state.warn{color:var(--warn)}
 .progress-track{height:7px;background:#1d2b39;border-radius:99px;overflow:hidden;margin:12px 0 8px}
-.progress-fill{height:100%;width:0;background:linear-gradient(90deg,#67cbbd,#a3a2ff);border-radius:99px;transition:width .35s}
+.progress-fill{height:100%;width:0;background:linear-gradient(90deg,#67cbbd,#a3a2ff);border-radius:99px;transition:width .35s}.progress-fill.indeterminate{width:34%;animation:progressMove 1.5s ease-in-out infinite alternate}@keyframes progressMove{from{transform:translateX(0)}to{transform:translateX(190%)}}
 .progress-meta{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--muted)}
 .progress-title{font-size:12px;font-weight:650;margin:0}
 .progress-detail{font-size:10px;color:var(--muted);margin:4px 0 0}
@@ -252,7 +252,7 @@ body.light pre.json-view{background:#f5f8fa;color:#405663}
           <div class="stage-head"><div class="stage-no">01</div><div class="stage-title"><h3>网盘资源整理</h3><p>登录光鸭后选择源目录，解析文件名并分类归档。</p></div><span class="stage-state" id="stageOrgState">待配置</span></div>
           <div class="stage-body">
             <div class="field-grid">
-              <div class="field"><label>源文件目录（每行一个，可多选）</label><textarea class="textarea" id="cfgSources" placeholder="/待整理&#10;/新资源"></textarea><div class="inline-note">只扫描所选目录内的视频文件，不扫描整个网盘。</div></div>
+              <div class="field"><label>源文件目录（每行一个，可多选）</label><div class="input-row"><textarea class="textarea" id="cfgSources" placeholder="/待整理&#10;/新资源"></textarea><button class="btn secondary small" id="btnPickSources">选择</button></div><div class="inline-note">只扫描所选目录内的视频文件，不扫描整个网盘。</div></div>
               <div class="field"><label>整理目标根目录</label><div class="input-row"><input class="input" id="cfgTarget" placeholder="/AV整理库"><button class="btn secondary small" id="btnPickTarget">选择</button></div><div class="inline-note">自动建立「有番号」与「无番号」两个分类目录。</div></div>
             </div>
             <div class="inline-summary" id="organizeSummary"></div>
@@ -400,7 +400,7 @@ body.light pre.json-view{background:#f5f8fa;color:#405663}
 
 <script>
 const el = id => document.getElementById(id);
-const state = {cfg:null,page:"workspace",resourceKind:"all",resources:[],runs:[],selectedRun:"",qrCode:"",qrActive:false,pickerMode:"",pickerStack:[],busy:false,toastTimer:null};
+const state = {cfg:null,page:"workspace",resourceKind:"all",resources:[],runs:[],selectedRun:"",qrCode:"",qrActive:false,pickerMode:"",pickerStack:[],busy:false,toastTimer:null,lastResultRunId:""};
 const pageTitles = {workspace:"处理工作台",library:"资源清单",tasks:"任务中心",settings:"系统设置"};
 function toast(message){const box=el("toast");box.textContent=message;box.classList.add("show");clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>box.classList.remove("show"),2800);}
 async function api(url,options){
@@ -423,7 +423,7 @@ function switchPage(name){
   setText("pageTitle",pageTitles[name]);
   if(name==="workspace")refreshOverview();
   if(name==="library")loadResources();
-  if(name==="tasks")loadRuns();
+  if(name==="tasks"){loadRuns();loadSystemLogs();}
   if(name==="settings")loadConfig();
 }
 function logout(){window.location.href="/logout";}
@@ -594,6 +594,7 @@ function renderProgress(data){
   if(!data)return;
   const pct=data.total?Math.min(100,Math.round(data.processed*100/data.total)):0;
   setText("progressPhase",data.phase||"暂无任务");setText("progressMessage",data.message||"等待任务");
+  el("progressFill").classList.toggle("indeterminate",!data.total&&data.state==="running");
   el("progressFill").style.width=(data.total?pct:0)+"%";
   setText("progressCount",data.processed+" / "+(data.total===null?"—":data.total)+" · 成功 "+data.success+" · 跳过 "+data.skipped+" · 失败 "+data.errors);
   setText("progressPercent",data.total?pct+"%":(data.state==="running"?"处理中":"—"));
@@ -620,8 +621,14 @@ async function refreshTask(){
     renderProgress(data.progress);
     const result=data.task.last_result;
     setText("taskJson",result?JSON.stringify(result.data||result,null,2):"暂无任务数据");
+    if(!state.busy&&result&&data.task.run_id&&state.lastResultRunId!==data.task.run_id){
+      state.lastResultRunId=data.task.run_id;
+      if(result.task&&result.task.indexOf("扫描")>=0||result.task&&result.task.indexOf("整理")>=0){
+        el("organizeSummary").textContent=summarizeResult(result.data||{});el("organizeSummary").classList.add("show");
+      }
+      if(state.page==="workspace")refreshOverview();if(state.page==="library")loadResources();if(state.page==="tasks")loadRuns();
+    }
     document.querySelectorAll(".stage-actions button,.hero-actions button").forEach(b=>{if(!["btnRefresh","btnOpenTasks"].includes(b.id))b.disabled=state.busy;});
-    if(!state.busy&&result){if(state.page==="workspace")refreshOverview();if(state.page==="library")loadResources();}
   }catch(e){console.warn(e);}
 }
 async function runAction(endpoint,label,confirmText){
