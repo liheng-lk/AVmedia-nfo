@@ -228,10 +228,12 @@ class LocalStrmPipeline:
                         fid = extract_guangya_file_id(url)
                         _, manifest = self._detect_code_and_manifest(path, fid)
                         title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
+                        media_info = self.screenshot.probe_media_info(direct or url)
                         if overwrite or not nfo.exists():
                             xml = build_uncoded_nfo_xml(title=title, unique_key=str(path.relative_to(root).with_suffix("")),
                                                         default_plot=self.scfg.unknown_default_plot,
-                                                        pending_tag=self.scfg.unknown_pending_tag, lockdata=self.scfg.nfo_lockdata)
+                                                        pending_tag=self.scfg.unknown_pending_tag, lockdata=self.scfg.nfo_lockdata,
+                                                        media_info=media_info)
                             write_nfo_file(xml, nfo)
                         if overwrite or not poster.exists():
                             direct = ""

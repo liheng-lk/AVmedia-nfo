@@ -132,6 +132,7 @@ def build_uncoded_nfo_xml(
     pending_tag: str = "待人工完善",
     lockdata: bool = False,
     reverse_search_hint: bool = True,
+    media_info: Optional[dict] = None,
 ) -> str:
     """Build Emby-compatible basic `<movie>` NFO XML for an uncoded video."""
     root = ET.Element("movie")
@@ -155,6 +156,24 @@ def build_uncoded_nfo_xml(
     if pending_tag:
         _add_text(root, "tag", pending_tag)
     _add_text(root, "tag", "无番号")
+
+    if media_info:
+        duration = media_info.get("duration_sec")
+        if duration:
+            _add_text(root, "runtime", str(max(1, round(float(duration) / 60))))
+        fileinfo = ET.SubElement(root, "fileinfo")
+        details = ET.SubElement(fileinfo, "streamdetails")
+        if media_info.get("width") or media_info.get("height") or media_info.get("video_codec"):
+            video = ET.SubElement(details, "video")
+            _add_text(video, "codec", media_info.get("video_codec"))
+            _add_text(video, "width", media_info.get("width"))
+            _add_text(video, "height", media_info.get("height"))
+            _add_text(video, "bitrate", media_info.get("bit_rate"))
+        if media_info.get("audio_codec"):
+            audio = ET.SubElement(details, "audio")
+            _add_text(audio, "codec", media_info.get("audio_codec"))
+            _add_text(audio, "channels", media_info.get("audio_channels"))
+            _add_text(audio, "samplingrate", media_info.get("sample_rate"))
 
     uid = ET.SubElement(root, "uniqueid", {"type": "local", "default": "true"})
     uid.text = unique_key

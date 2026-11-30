@@ -207,7 +207,7 @@ class CloudOrganizer:
                 moved_parents.add(entry.parent_id)
             if status == 'error' and not detail:
                 detail = '操作失败，请查看实时日志'
-            emit('result', key=entry.file_id, file=source, status=status, action=kind, target=target, detail=detail)
+            emit('result', key=entry.file_id, file=source, status=status, action=kind, code=action.code if action else '', target=target, detail=detail)
             logger.info('[网盘 %d/%d] %s：%s → %s %s', report.scanned_videos, len(collected), kind, source, target, detail)
 
         if not is_dry and self.config.cleanup_empty_source_dirs and moved_parents:

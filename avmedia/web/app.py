@@ -400,8 +400,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             auth.close()
         with MdcxClient(cfg.mdcz) as mdcz:
             mdcz_info = mdcz.check_connection() if cfg.mdcz.enabled else {"ok": False, "message": "未启用"}
+        with TgtoDriveClient(cfg.tgtodrive) as ttd:
+            ttd_info = ttd.check_health()
         local = _strm_inventory(cfg)
-        return {"mdcz": mdcz_info, "emby": _emby_info(cfg), "cloud": cloud_info, "local": local,
+        return {"mdcz": mdcz_info, "ttd": ttd_info, "emby": _emby_info(cfg), "cloud": cloud_info, "local": local,
                 "scheduler": dict(scheduler_status), "time": time.strftime("%H:%M:%S")}
 
     @app.get("/api/auth/profile", dependencies=[Depends(verify_token)])
