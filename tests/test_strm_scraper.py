@@ -345,3 +345,21 @@ def test_uncoded_manual_uses_cloud_link_first(tmp_path, monkeypatch):
         assert result["success"]==1 and path.with_suffix(".nfo").exists()
         assert calls==["https://example.test/direct.mp4"]
         assert pipe.run_outputs("uncoded")["skipped"]==1
+
+
+def test_uncoded_nfo_includes_ffprobe_stream_details():
+    from avmedia.scraper.nfo import build_uncoded_nfo_xml
+    from xml.etree import ElementTree as ET
+    xml = build_uncoded_nfo_xml(
+        title="旅行记录", unique_key="旅行记录",
+        media_info={"runtime": 92, "video":{"codec":"h264","width":1920,"height":1080,
+                    "durationinseconds":5520,"bitrate":4000000,"framerate":25,"aspect":"16:9"},
+                    "audio":{"codec":"aac","channels":2,"samplingrate":48000,"bitrate":192000},
+                    "subtitles":[{"language":"chi","codec":"ass"}]},
+    )
+    root=ET.fromstring(xml)
+    assert root.findtext("runtime")=="92"
+    assert root.findtext("fileinfo/streamdetails/video/codec")=="h264"
+    assert root.findtext("fileinfo/streamdetails/video/width")=="1920"
+    assert root.findtext("fileinfo/streamdetails/audio/codec")=="aac"
+    assert root.findtext("fileinfo/streamdetails/subtitle/language")=="chi"

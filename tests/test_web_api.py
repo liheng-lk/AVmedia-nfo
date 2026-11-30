@@ -331,3 +331,34 @@ def test_ttd_manual_folder_sync_confirms_only_successful_completion():
             result = client.trigger_strm_sync(folder_ids=["123459"],wait=True)
     assert result["triggered"] and result["confirmed"]
     assert requests == [("POST","/api/manual-strm-sync/run"),("GET","/api/manual-strm-groups")]
+
+
+def test_workflow_run_history_and_resource_inventory(tmp_path):
+    import time
+    cfg=AppConfig()
+    cfg.schedule.web_access_token="test-token"
+    cfg.schedule.state_db_path=str(tmp_path/"state.db")
+    root=tmp_path/"media"
+    coded=root/"有番号"/"SSIS-123"
+    uncoded=root/"无番号"/"旅行记录"
+    coded.mkdir(parents=True)
+    uncoded.mkdir(parents=True)
+    (coded/"SSIS-123.strm").write_text("http://localhost/playgy/1960000000000000001",encoding="utf-8")
+    (uncoded/"旅行记录.strm").write_text("http://localhost/playgy/1960000000000000002",encoding="utf-8")
+    cfg.scraper.strm_library_dir=str(root)
+    path=tmp_path/"config.yaml"
+    save_config(cfg,path)
+    client=TestClient(create_web_app(path))
+    headers={"X-Access-Token":"test-token"}
+    inventory=client.get("/api/workflow/resources?kind=all",headers=headers).json()
+    assert inventory["total"]==2
+    assert sum(1 for item in inventory["items"] if item["is_coded"])==1
+    assert client.post("/api/tasks/nfo",headers=headers,json={}).status_code==200
+    for _ in range(100):
+        runs=client.get("/api/workflow/runs",headers=headers).json()["runs"]
+        if runs and runs[0]["status"]!="running":
+            break
+        time.sleep(.05)
+    assert runs[0]["status"]=="completed"
+    events=client.get(f"/api/workflow/runs/{runs[0]['run_id']}/events",headers=headers).json()["events"]
+    assert events
