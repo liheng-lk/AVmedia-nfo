@@ -156,7 +156,7 @@ def test_browser_unified_workflow_console(tmp_path, monkeypatch):
                 page.locator("#cfgTarget").fill("/AV整理库")
                 page.locator("#btnPreview").click()
                 playwright.expect(page.locator("#progressPhase")).to_have_text("番号识别", timeout=10000)
-                playwright.expect(page.locator("#progressCounts")).to_contain_text("成功 2", timeout=10000)
+                playwright.expect(page.locator("#progressCount")).to_contain_text("成功 2", timeout=10000)
                 playwright.expect(page.locator("#organizeSummary")).to_contain_text("扫描 2 个视频", timeout=10000)
                 shot("03-preview-result")
 
