@@ -33,6 +33,14 @@ def _safe_strm_files(root: Path) -> list[Path]:
     return sorted(result)
 
 
+def _find_nfo(path: Path) -> Optional[Path]:
+    return next((candidate for candidate in (path.with_suffix(".nfo"), path.parent / "movie.nfo") if candidate.is_file()), None)
+
+
+def _find_poster(path: Path) -> Optional[Path]:
+    return next((candidate for candidate in (path.parent / "poster.jpg", path.parent / f"{path.stem}-poster.jpg") if candidate.is_file()), None)
+
+
 def classify_strm(path: Path, config: AppConfig, db: StateDatabase) -> Dict[str, Any]:
     try:
         url = read_strm_url(path)
@@ -50,11 +58,12 @@ def classify_strm(path: Path, config: AppConfig, db: StateDatabase) -> Dict[str,
         parsed = parse_media_filename(f"{manifest['code']}.strm",
                                       fc2_prefix_style=config.organize.fc2_prefix_style,
                                       custom_regexes=config.organize.custom_code_regexes)
+    nfo_path, poster_path = _find_nfo(path), _find_poster(path)
     return {"path": str(path), "file_id": file_id, "code": parsed.code or "",
             "is_coded": bool(parsed.is_coded), "original_name": (manifest or {}).get("original_name", path.name),
-            "has_nfo": path.with_suffix(".nfo").is_file(),
-            "has_poster": (path.parent / "poster.jpg").is_file(),
-            "status": "ready" if path.with_suffix(".nfo").is_file() and (path.parent / "poster.jpg").is_file() else "metadata_missing"}
+            "has_nfo": nfo_path is not None, "nfo_path": str(nfo_path) if nfo_path else "",
+            "has_poster": poster_path is not None, "poster_path": str(poster_path) if poster_path else "",
+            "status": "ready" if nfo_path and poster_path else "metadata_missing"}
 
 
 class MetadataWorkflow:
@@ -150,23 +159,23 @@ class MetadataWorkflow:
 
             for item in coded_items:
                 path = Path(item["path"])
-                nfo_path = path.with_suffix(".nfo")
-                poster_path = path.parent / "poster.jpg"
-                has_nfo, has_poster = nfo_path.is_file(), poster_path.is_file()
+                nfo_path = _find_nfo(path)
+                poster_path = _find_poster(path)
+                has_nfo, has_poster = nfo_path is not None, poster_path is not None
                 status = "ok" if has_nfo and has_poster else "partial" if has_nfo or has_poster else "error"
                 try:
                     self.db.upsert_strm_record(
                         strm_path=path, strm_mtime=path.stat().st_mtime,
                         strm_url=read_strm_url(path), file_id=item["file_id"], code=item["code"],
                         is_coded=True, status=status, title=path.stem,
-                        nfo_path=str(nfo_path) if has_nfo else "",
-                        poster_path=str(poster_path) if has_poster else "",
+                        nfo_path=str(nfo_path) if nfo_path else "",
+                        poster_path=str(poster_path) if poster_path else "",
                         error_msg="" if status == "ok" else "MDCz 输出资产不完整",
                     )
                 except Exception:
                     logger.exception("记录 MDCz 输出状态失败：%s", path)
-            result["mdcz"]["nfo_ready"] = sum(Path(item["path"]).with_suffix(".nfo").is_file() for item in coded_items)
-            result["mdcz"]["poster_ready"] = sum((Path(item["path"]).parent / "poster.jpg").is_file() for item in coded_items)
+            result["mdcz"]["nfo_ready"] = sum(_find_nfo(Path(item["path"])) is not None for item in coded_items)
+            result["mdcz"]["poster_ready"] = sum(_find_poster(Path(item["path"])) is not None for item in coded_items)
             result["mdcz"]["assets_complete"] = (
                 result["mdcz"]["nfo_ready"] == len(coded_items)
                 and result["mdcz"]["poster_ready"] == len(coded_items)
