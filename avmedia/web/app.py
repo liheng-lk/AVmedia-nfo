@@ -20,6 +20,8 @@ from avmedia.database import StateDatabase
 from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaAuthError
 from avmedia.guangya.client import GuangyaCloudService
 from avmedia.guangya.organizer import CloudOrganizer
+from avmedia.integrations.mdcz import MDCzClient
+from avmedia.workflow import MetadataWorkflow
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
@@ -90,6 +92,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         "running": False,
         "current_task": "",
         "last_result": None,
+        "run_id": "",
+        "workspace": "dashboard",
     }
 
     def get_cfg() -> AppConfig:
@@ -138,7 +142,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # 挂载单用户登录路由
     app.include_router(create_login_router(cfg_file))
 
-    def _run_background(task_name: str, job_fn: Callable[[], Any]) -> Dict[str, Any]:
+    def _run_background(task_name: str, job_fn: Callable[[], Any], workspace: str = "") -> Dict[str, Any]:
         if not task_lock.acquire(blocking=False):
             raise HTTPException(
                 status_code=409,
@@ -146,8 +150,13 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             )
         task_state["running"] = True
         task_state["current_task"] = task_name
+        task_state["workspace"] = workspace or ("organize" if "整理" in task_name or "扫描" in task_name else "strm" if "STRM" in task_name else "emby" if "Emby" in task_name else "metadata" if "元数据" in task_name or "刮削" in task_name else "dashboard")
         task_state["last_result"] = None
+        run_db = get_db(get_cfg())
+        run_id = run_db.create_workflow_run(task_name)
+        task_state["run_id"] = run_id
         progress.reset()
+        progress.set_event_sink(lambda event, data: run_db.append_workflow_event(run_id, event, data))
         progress.emit("phase", phase="准备任务", detail=task_name)
         logger.info("[任务] 开始：%s", task_name)
 
@@ -159,16 +168,19 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 failed = has_errors(res)
                 task_state["last_result"] = {"task": task_name, "ok": not failed, "data": res}
                 pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False)
+                run_db.finish_workflow_run(run_id, status="partial" if failed else "submitted" if pending else "completed", summary=res)
                 progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished",
                               detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.exception("后台任务 [%s] 执行失败", task_name)
                 task_state["last_result"] = {"task": task_name, "ok": False, "error": str(exc)}
+                run_db.finish_workflow_run(run_id, status="failed", error=str(exc))
                 progress.emit("finish", state="error", detail=str(exc))
             finally:
                 task_state["running"] = False
                 task_state["current_task"] = ""
+                progress.set_event_sink(None)
                 task_lock.release()
 
         Thread(target=_worker, daemon=True).start()
@@ -325,7 +337,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         try:
             validated = AppConfig.model_validate(payload)
             validated.ui_managed_settings = True
-            for label, url in (("TTD", validated.tgtodrive.base_url), ("Emby", validated.emby.server_url)):
+            for label, url in (("TTD", validated.tgtodrive.base_url), ("MDCz", validated.mdcz.base_url), ("Emby", validated.emby.server_url)):
                 parts = urlsplit(url)
                 if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
                     raise ValueError(f"{label} 地址必须是有效的 HTTP/HTTPS 服务地址")
@@ -335,6 +347,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 raise ValueError("源目录与整理目标不能相同")
             if not Path(validated.scraper.strm_library_dir).is_absolute():
                 raise ValueError("STRM 目录必须为容器内绝对路径")
+            if not Path(validated.mdcz.media_root).is_absolute():
+                raise ValueError("MDCz 媒体根目录必须为容器内绝对路径")
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
         # The local STRM library and TTD output must be the same mounted directory.
@@ -456,6 +470,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             if service == "ttd":
                 with TgtoDriveClient(cfg.tgtodrive) as ttd:
                     return ttd.test_connection()
+            if service == "mdcz":
+                with MDCzClient(cfg.mdcz) as mdcz:
+                    return mdcz.test_connection()
             if service == "emby":
                 if not cfg.emby.api_key:
                     return {"ok": False, "message": "请填写 Emby API Key"}
@@ -549,6 +566,124 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             result["message"] = "TTD 报告完成但本地没有 STRM，请检查两个容器的共享挂载"
             progress.emit("message", detail=result["message"])
         return result
+
+    @app.get("/api/workflow/overview", dependencies=[Depends(verify_token)])
+    def workflow_overview():
+        cfg = get_cfg()
+        db = get_db(cfg)
+        auth = GuangyaAuthenticator(cfg.guangya)
+        try:
+            cloud = {"configured": auth.creds.is_configured,
+                     "nickname": auth.creds.nickname or auth.creds.user_id or ""}
+        finally:
+            auth.close()
+        with TgtoDriveClient(cfg.tgtodrive.model_copy(update={"web_password": "", "openapi_token": ""})) as ttd:
+            ttd_status = ttd.check_health()
+        with MDCzClient(cfg.mdcz) as mdcz:
+            mdcz_status = mdcz.test_connection() if cfg.mdcz.enabled else {"ok": False, "message": "未启用"}
+        emby_status = _emby_info(cfg)
+        inventory = MetadataWorkflow(cfg, db).inventory()
+        return {
+            "services": {"app": {"ok": True}, "cloud": cloud, "ttd": ttd_status,
+                         "mdcz": mdcz_status, "emby": emby_status},
+            "stats": {**db.stats(), "strm_total": inventory["total"],
+                      "coded_total": inventory["coded"], "uncoded_total": inventory["uncoded"],
+                      "coded_ready": inventory["coded_ready"], "uncoded_ready": inventory["uncoded_ready"],
+                      "coded_missing": inventory["coded_missing"], "uncoded_missing": inventory["uncoded_missing"],
+                      "emby_movies": emby_status.get("movies")},
+            "inventory": {key: inventory[key] for key in ("root","total","coded","uncoded","coded_ready","uncoded_ready","coded_missing","uncoded_missing")},
+            "task": dict(task_state), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+    @app.get("/api/workflow/resources", dependencies=[Depends(verify_token)])
+    def workflow_resources(kind: str = "all", limit: int = 200):
+        if kind not in {"all", "coded", "uncoded", "incomplete"}:
+            raise HTTPException(status_code=400, detail="未知资源筛选条件")
+        cfg = get_cfg()
+        items = MetadataWorkflow(cfg, get_db(cfg)).inventory()["items"]
+        if kind == "coded":
+            items = [item for item in items if item["is_coded"]]
+        elif kind == "uncoded":
+            items = [item for item in items if not item["is_coded"]]
+        elif kind == "incomplete":
+            items = [item for item in items if item["status"] != "ready"]
+        return {"total": len(items), "items": items[:max(1, min(500, limit))]}
+
+    @app.get("/api/workflow/runs", dependencies=[Depends(verify_token)])
+    def workflow_runs(limit: int = 50):
+        return {"runs": get_db(get_cfg()).list_workflow_runs(limit)}
+
+    @app.get("/api/workflow/runs/{run_id}/events", dependencies=[Depends(verify_token)])
+    def workflow_run_events(run_id: str, limit: int = 500):
+        return {"events": get_db(get_cfg()).list_workflow_events(run_id, limit)}
+
+    @app.post("/api/workflow/preview", dependencies=[Depends(verify_token)])
+    def workflow_preview():
+        def job():
+            cfg = get_cfg()
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                report = CloudOrganizer(cfg.organize, cloud, get_db(cfg)).run(dry_run=True, progress=progress.emit)
+            return report.to_dict()
+        return _run_background("资源扫描与分类预览", job, workspace="organize")
+
+    @app.post("/api/workflow/organize", dependencies=[Depends(verify_token)])
+    def workflow_organize():
+        def job():
+            cfg = get_cfg()
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                report = CloudOrganizer(cfg.organize, cloud, get_db(cfg)).run(dry_run=False, progress=progress.emit)
+            return report.to_dict()
+        return _run_background("网盘资源整理", job, workspace="organize")
+
+    @app.post("/api/workflow/strm", dependencies=[Depends(verify_token)])
+    def workflow_strm():
+        return _run_background("TTD 生成 STRM", lambda: _sync_ttd(get_cfg(), "organized"), workspace="strm")
+
+    def _metadata_stage(cfg, db, cloud):
+        result = MetadataWorkflow(cfg, db).run(cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True)
+        if result.get("confirmed") and cfg.emby.enabled:
+            with LocalStrmPipeline(cfg, db) as pipe:
+                refreshed = pipe.notify_emby_refresh(force=True)
+            result["emby_refresh"] = {"submitted": refreshed, "confirmed": False}
+        return result
+
+    @app.post("/api/workflow/metadata", dependencies=[Depends(verify_token)])
+    def workflow_metadata():
+        def job():
+            cfg = get_cfg()
+            db = get_db(cfg)
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                return _metadata_stage(cfg, db, cloud)
+        return _run_background("媒体元数据处理", job, workspace="metadata")
+
+    @app.post("/api/workflow/run", dependencies=[Depends(verify_token)])
+    def workflow_run_all():
+        def job():
+            cfg = get_cfg()
+            db = get_db(cfg)
+            result = {}
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                org = CloudOrganizer(cfg.organize, cloud, db).run(dry_run=False, progress=progress.emit)
+                result["organize"] = org.to_dict()
+                if org.errors:
+                    result["stopped_at"] = "organize"
+                    result["reason"] = "网盘整理存在失败项，后续阶段已停止"
+                    return result
+                sync = _sync_ttd(cfg, "organized", cloud)
+                result["ttd"] = sync
+                if not sync.get("triggered") or not sync.get("confirmed"):
+                    result["stopped_at"] = "strm"
+                    result["reason"] = "TTD 尚未确认 STRM 生成完成，后续阶段已停止"
+                    return result
+                result["metadata"] = MetadataWorkflow(cfg, db).run(
+                    cloud_url_resolver=cloud.get_download_url, progress=progress.emit, incremental=True
+                )
+                if result["metadata"].get("confirmed") and cfg.emby.enabled:
+                    with LocalStrmPipeline(cfg, db) as pipe:
+                        result["metadata"]["emby_refresh"] = {"submitted": pipe.notify_emby_refresh(force=True), "confirmed": False}
+            result["confirmed"] = bool(result.get("metadata", {}).get("confirmed"))
+            return result
+        return _run_background("完整媒体处理流水线", job, workspace="dashboard")
 
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
     def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:

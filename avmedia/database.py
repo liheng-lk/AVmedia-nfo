@@ -137,7 +137,7 @@ class StateDatabase:
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO workflow_events (run_id, created_at, event, payload_json) VALUES (?, ?, ?, ?)",
-                (_now_iso(), _now_iso(), event, json.dumps(payload, ensure_ascii=False, default=str)),
+                (run_id, _now_iso(), event, json.dumps(payload, ensure_ascii=False, default=str)),
             )
 
     def list_workflow_runs(self, limit: int = 50) -> List[Dict[str, Any]]:
