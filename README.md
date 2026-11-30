@@ -43,6 +43,8 @@ MDCz 连接使用：
 
 不下载完整视频，不修改网盘源文件。直链无法获取时会记录失败原因，不伪造截图或元数据。
 
+完整状态机、安全边界与错误恢复规则见 [WORKFLOW_ARCHITECTURE.md](docs/WORKFLOW_ARCHITECTURE.md)。
+
 ## 2. Web 控制台
 
 控制台按业务而非服务拆分为四个入口：
