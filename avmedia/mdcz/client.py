@@ -71,7 +71,7 @@ class MdcxClient:
             json={"path": normalized}, timeout=30.0,
         )
         if response.status_code not in (200, 201, 202):
-            raise RuntimeError(f"MDCz 提交刮削任务失败：HTTP {response.status_code} {response.text[:300]}")
+            raise RuntimeError(f"MDCz 提交刮削任务失败：HTTP {response.status_code}")
         payload = response.json()
         if not isinstance(payload, dict):
             raise RuntimeError("MDCz 提交任务响应格式异常")
