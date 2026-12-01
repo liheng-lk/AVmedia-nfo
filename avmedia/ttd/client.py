@@ -23,6 +23,32 @@ from avmedia.config import TgtoDriveConfig
 
 logger = logging.getLogger(__name__)
 
+def _json_object_response(response: httpx.Response) -> Dict[str, Any]:
+    """Decode a TTD response without hiding empty, HTML, or non-object responses."""
+    if not response.content:
+        return {
+            "_response_format": "empty",
+            "_content_type": response.headers.get("content-type", ""),
+        }
+    try:
+        payload = response.json()
+    except ValueError:
+        preview = response.text[:400]
+        preview = re.sub(r"(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*", r"\\1[REDACTED]", preview)
+        return {
+            "_response_format": "non_json",
+            "_content_type": response.headers.get("content-type", ""),
+            "_body_preview": preview,
+        }
+    if not isinstance(payload, dict):
+        return {
+            "_response_format": "unexpected_json_type",
+            "_json_type": type(payload).__name__,
+            "_content_type": response.headers.get("content-type", ""),
+        }
+    return payload
+
+
 # Matches both `/playgy/{file_id}` and `/playgy/{file_id}/{gcid}/{size}/{filename}`
 _PLAYGY_RE = re.compile(r"/playgy/([A-Za-z0-9_-]{6,})")
 
@@ -340,21 +366,31 @@ class TgtoDriveClient:
         }
         try:
             resp = self._http.post(url, headers=headers, json=payload)
-            data = resp.json() if resp.content else {}
-            ok = resp.status_code in {200, 202} and data.get("success") is True
+            data = _json_object_response(resp)
+            ok = (
+                resp.status_code in {200, 202}
+                and data.get("success") is True
+                and bool(data.get("task_id"))
+            )
             task_id = str(data.get("task_id") or "")
             if not ok:
                 logger.warning(
-                    "TgtoDrive 直接目录同步请求未成功 (folder_id=%s, HTTP %d): %s",
+                    "TgtoDrive 直接目录同步请求未成功 (folder_id=%s, HTTP %d, content-type=%s, response_format=%s)",
                     folder_id,
                     resp.status_code,
-                    data,
+                    resp.headers.get("content-type", ""),
+                    data.get("_response_format", "json_object"),
                 )
                 return {
                     "triggered": False,
                     "folder_id": str(folder_id),
                     "status_code": resp.status_code,
                     "response": data,
+                    "error": (
+                        "TTD 返回非 JSON 响应"
+                        if data.get("_response_format") in {"empty", "non_json", "unexpected_json_type"}
+                        else str(data.get("message") or data.get("error") or "TTD 未确认接受 STRM 同步任务")
+                    ),
                 }
 
             logger.info("已提交 TgtoDrive 目录增量 STRM 同步 (folder_id=%s, task_id=%s)", folder_id, task_id)
@@ -369,7 +405,11 @@ class TgtoDriveClient:
             return out
         except Exception as exc:
             logger.error("调用 TgtoDrive /api/manual-strm-sync/run 异常: %s", type(exc).__name__)
-            return {"triggered": False, "folder_id": str(folder_id), "error": str(exc)}
+            return {
+                "triggered": False,
+                "folder_id": str(folder_id),
+                "error": f"请求 TTD 同步接口失败：{type(exc).__name__}",
+            }
 
     def wait_for_manual_task(
         self, task_id: str, *, timeout_sec: int = 300, progress=None
