@@ -121,4 +121,5 @@ def apply_media_library_to_config(cfg: Any, library: Any) -> Any:
     cfg.mdcz.media_root = data["mdcz_media_root"]
     cfg.emby.media_path = data["emby_media_path"]
     cfg.active_media_library_id = data["id"]
+    cfg.ui_managed_settings = True
     return cfg
