@@ -159,9 +159,9 @@ class TgtoDriveClient:
             if resp.status_code == 200 and data.get("success") is not False:
                 self._logged_in_session = True
                 return True
-            logger.warning("TgtoDrive Web 登录失败 (HTTP %d): %s", resp.status_code, data)
+            logger.warning("TgtoDrive Web 登录失败 (HTTP %d)", resp.status_code)
         except Exception as exc:
-            logger.warning("连接 TgtoDrive /api/login 异常: %s", exc)
+            logger.warning("连接 TgtoDrive /api/login 异常: %s", type(exc).__name__)
         return False
 
     def ensure_bearer_token(self, token_name: str = "avmedia-nfo") -> str:
@@ -187,9 +187,9 @@ class TgtoDriveClient:
                 self.config.openapi_token = token
                 logger.info("已通过 TgtoDrive 自动签发 OpenAPI 访问令牌 (%s)", token_name)
                 return token
-            logger.debug("自动创建 TgtoDrive OpenAPI 令牌未成功 (HTTP %d): %s", resp.status_code, data)
+            logger.debug("自动创建 TgtoDrive OpenAPI 令牌未成功 (HTTP %d)", resp.status_code)
         except Exception as exc:
-            logger.debug("自动创建 TgtoDrive OpenAPI 令牌异常: %s", exc)
+            logger.debug("自动创建 TgtoDrive OpenAPI 令牌异常: %s", type(exc).__name__)
         return ""
 
     def _auth_headers(self) -> Dict[str, str]:
@@ -231,7 +231,7 @@ class TgtoDriveClient:
             if resp.status_code == 200 and data.get("success") and data.get("access_token"):
                 return data
         except Exception as exc:
-            logger.debug("从 TgtoDrive 获取光鸭 Token 失败: %s", exc)
+            logger.debug("从 TgtoDrive 获取光鸭 Token 失败: %s", type(exc).__name__)
         return None
 
     def trigger_strm_sync(
@@ -308,7 +308,7 @@ class TgtoDriveClient:
                 emit("message", detail="TTD 已接受生成请求；未提供可确认的完成状态，请在 TTD 查看实际生成进度")
                 logger.info("已触发 TgtoDrive [%s] STRM 同步", self.config.strm_source_name)
             else:
-                logger.warning("TgtoDrive /api/strm-sync/run 返回 HTTP %s: %s", resp.status_code, data)
+                logger.warning("TgtoDrive /api/strm-sync/run 返回 HTTP %s", resp.status_code)
             return {
                 "triggered": ok,
                 "status_code": resp.status_code,
@@ -317,7 +317,7 @@ class TgtoDriveClient:
                 "response": data,
             }
         except Exception as exc:
-            logger.error("调用 TgtoDrive /api/strm-sync/run 失败: %s", exc)
+            logger.error("调用 TgtoDrive /api/strm-sync/run 失败: %s", type(exc).__name__)
             return {"triggered": False, "error": str(exc)}
 
     def trigger_manual_folder_sync(
@@ -368,7 +368,7 @@ class TgtoDriveClient:
                 out["task_final"] = self.wait_for_manual_task(task_id, timeout_sec=timeout_sec, progress=progress)
             return out
         except Exception as exc:
-            logger.error("调用 TgtoDrive /api/manual-strm-sync/run 异常: %s", exc)
+            logger.error("调用 TgtoDrive /api/manual-strm-sync/run 异常: %s", type(exc).__name__)
             return {"triggered": False, "folder_id": str(folder_id), "error": str(exc)}
 
     def wait_for_manual_task(
