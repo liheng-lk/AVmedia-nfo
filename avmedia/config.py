@@ -10,6 +10,8 @@ from typing import Dict, List, Literal, Optional
 import yaml
 from pydantic import BaseModel, Field
 
+from avmedia.media_libraries import legacy_media_library
+
 
 DEFAULT_VIDEO_EXTENSIONS: List[str] = [
     ".mp4",
@@ -323,9 +325,26 @@ class ScheduleConfig(BaseModel):
     log_file: str = Field(default="/app/logs/avmedia.log", description="日志文件路径")
 
 
+class MediaLibraryConfig(BaseModel):
+    """独立媒体库配置；路径均为对应服务容器内的绝对路径。"""
+
+    id: str = ""
+    name: str = "默认媒体库"
+    enabled: bool = True
+    cloud_source_dirs: List[str] = Field(default_factory=list)
+    cloud_archive_dir: str = ""
+    strm_staging_dir: str = "/media/strm"
+    strm_source_dir: str = "/media/strm"
+    media_output_dir: str = "/media/adult"
+    ttd_container_dir: str = "/app/strm"
+    mdcz_media_root: str = "/media/adult"
+    emby_media_path: str = "/media/adult"
+
+
 class AppConfig(BaseModel):
     """顶层完整应用配置."""
 
+    media_libraries: List[MediaLibraryConfig] = Field(default_factory=list)
     ui_managed_settings: bool = False  # Once saved in WebUI, integration settings take precedence over Compose defaults.
     guangya: GuangyaConfig = Field(default_factory=GuangyaConfig)
     organize: CloudOrganizeConfig = Field(default_factory=CloudOrganizeConfig)
@@ -397,6 +416,10 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         cfg.schedule.web_username = os.environ["AVMEDIA_WEB_USER"]
     if os.environ.get("AVMEDIA_WEB_PASSWORD"):
         cfg.schedule.web_password = os.environ["AVMEDIA_WEB_PASSWORD"]
+
+    # Migrate legacy single-library settings without changing existing paths.
+    if not cfg.media_libraries:
+        cfg.media_libraries = [MediaLibraryConfig.model_validate(legacy_media_library(cfg))]
     return cfg
 
 
