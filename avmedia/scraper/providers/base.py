@@ -43,6 +43,7 @@ class BaseScraperProvider(ABC):
             },
         )
         self._last_ts = 0.0
+        self.last_request_uncertain = False
 
     def close(self) -> None:
         if self._owns_client:
@@ -68,12 +69,14 @@ class BaseScraperProvider(ABC):
         try:
             resp = self._http.get(url, headers=headers, cookies=cookies)
         except Exception as exc:
+            self.last_request_uncertain = True
             logger.warning("[%s] 请求失败 %s: %s", self.name, url, exc)
             return None
 
         if resp.status_code == 404:
             return None
         if resp.status_code in {403, 429, 503}:
+            self.last_request_uncertain = True
             # Respect anti-bot / rate limit gates strictly without attempting bypass
             logger.warning(
                 "[%s] 站点返回 HTTP %d (可能触发限流或人机验证)，跳过该源: %s",
@@ -83,6 +86,7 @@ class BaseScraperProvider(ABC):
             )
             return None
         if resp.status_code >= 400:
+            self.last_request_uncertain = True
             logger.warning("[%s] HTTP %d: %s", self.name, resp.status_code, url)
             return None
         return resp

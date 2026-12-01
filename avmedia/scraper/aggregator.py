@@ -68,34 +68,39 @@ class MetadataAggregator:
             and (meta.actors or meta.category == "fc2")
         )
 
-    def scrape(self, code: str, category: str = "standard") -> Optional[MovieMetadata]:
-        """Aggregate metadata for `code` across configured providers."""
+    def scrape_with_status(self, code: str, category: str = "standard") -> tuple[Optional[MovieMetadata], str]:
+        """Return metadata and a certainty status: matched, not_found, or error."""
         ordered = list(self.providers)
         if category == "fc2":
-            # Prioritize FC2 + JavDB for FC2 codes
             ordered.sort(key=lambda p: 0 if p.name == "fc2" else (1 if p.name == "javdb" else 2))
-
         merged: Optional[MovieMetadata] = None
+        uncertain = False
         for provider in ordered:
+            provider.last_request_uncertain = False
             try:
                 res = provider.scrape(code, category=category)
             except Exception as exc:
+                uncertain = True
                 logger.warning("刮削源 [%s] 处理 %s 异常: %s", provider.name, code, exc)
                 continue
-
+            uncertain = uncertain or bool(getattr(provider, "last_request_uncertain", False))
             if res is None or not res.is_valid:
                 continue
-
             if merged is None:
                 merged = res
             else:
                 merged.merge_from(res)
-
             if self._is_complete(merged):
                 break
+        if merged and merged.is_valid:
+            logger.info("番号 %s 元数据匹配成功 (来源: %s, 标题: %s)", code, merged.source, merged.title[:40])
+            return merged, "matched"
+        if uncertain:
+            logger.warning("番号 %s 元数据查询结果不确定：至少一个数据源请求失败", code)
+            return None, "error"
+        logger.info("番号 %s 在所有可用数据源中均无匹配元数据", code)
+        return None, "not_found"
 
-        if merged:
-            logger.info("番号 %s 刮削成功 (来源: %s, 标题: %s)", code, merged.source, merged.title[:40])
-        else:
-            logger.warning("番号 %s 在所有启用刮削源中均未命中", code)
-        return merged
+    def scrape(self, code: str, category: str = "standard") -> Optional[MovieMetadata]:
+        """Backward-compatible lookup; use scrape_with_status when certainty matters."""
+        return self.scrape_with_status(code, category=category)[0]

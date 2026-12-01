@@ -76,6 +76,7 @@ class CloudOrganizeConfig(BaseModel):
     )
 
     # 番号重命名与分类目录规则
+    verify_metadata_on_organize: bool = Field(default=True, description="阶段一必须在线匹配到有效元数据才归入有番号；查询异常则保留原文件并报错")
     enable_rename: bool = Field(default=True, description="是否启用番号识别与标准化重命名")
     fc2_prefix_style: Literal["FC2", "FC2-PPV"] = Field(
         default="FC2", description="FC2 番号标准化格式：FC2-1234567 或 FC2-PPV-1234567"
@@ -164,8 +165,8 @@ class TgtoDriveConfig(BaseModel):
         description="TgtoDrive 容器内挂载的 STRM 根目录（用于 POST /api/manual-strm-sync/run 直接按目录增量同步）",
     )
     strm_output_dir: str = Field(
-        default="/media/adult",
-        description="TgtoDrive 输出 STRM 的本地目录（与阶段三扫描目录共享挂载）",
+        default="/media/strm",
+        description="AVmedia 容器内的 STRM 中间目录（必须与 TTD 输出挂载同一宿主机目录）",
     )
     borrow_guangya_token: bool = Field(
         default=True,
@@ -185,8 +186,12 @@ class ScraperConfig(BaseModel):
 
     enabled: bool = Field(default=True, description="是否启用本地 STRM 刮削阶段")
     strm_library_dir: str = Field(
-        default="/media/adult",
-        description="本地 STRM 媒体库根目录（输出 有番号/ 与 无番号/ 标准结构）",
+        default="/media/strm",
+        description="TTD 生成的本地 STRM 中间库根目录（只存放 STRM，不作为 Emby 最终媒体库）",
+    )
+    final_media_dir: str = Field(
+        default="/media/library",
+        description="阶段三处理完成后发布到的最终媒体库目录（供 Emby 读取）",
     )
     organize_loose_strm: bool = Field(
         default=True,
@@ -279,7 +284,7 @@ class MdcxConfig(BaseModel):
     enabled: bool = False
     base_url: str = "http://127.0.0.1:3838"
     api_key: str = ""
-    media_root: str = "/media/adult"
+    media_root: str = "/media/library"
     timeout_sec: int = Field(default=21600, ge=60, le=86400)
     poll_interval_sec: int = Field(default=10, ge=2, le=120)
 
@@ -291,7 +296,7 @@ class EmbyConfig(BaseModel):
     server_url: str = Field(default="http://127.0.0.1:8096", description="Emby 服务地址")
     api_key: str = Field(default="", description="Emby API Key（在 Emby 后台 → 高级 → API 密钥 创建）")
     library_id: str = Field(default="", description="可选：仅刷新指定媒体库 ID（留空则触发全局扫描）")
-    media_path: str = Field(default="/media/adult", description="Emby 容器对应媒体根路径")
+    media_path: str = Field(default="/media/library", description="Emby 容器对应最终媒体库根路径")
 
 
 class ScheduleConfig(BaseModel):
