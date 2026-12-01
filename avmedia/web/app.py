@@ -785,7 +785,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                             inputs={"media_path": mdcz_path},
                         )
                     if out["mdcz"].get("status") not in {"completed", "duplicate"}:
-                        raise RuntimeError("MDCz 未确认有番号刮削任务完成")
+                        out["confirmed"] = False
+                        out["message"] = "MDCz 已提交或正在处理，但尚未确认完成；暂停后续阶段，避免重复提交"
+                        return out
                     coded_after = _branch_inventory(final_root, cfg.scraper.coded_subdir)
                     if coded_after["missing_metadata"]:
                         raise RuntimeError(f"MDCz 返回 {out['mdcz'].get('status')}，但仍有 {coded_after['missing_metadata']} 个有番号媒体缺少 NFO 或海报")
@@ -1016,7 +1018,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 inputs={"mode": "organized", "staging_dir": cfg.scraper.strm_library_dir},
             )
             if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
-                raise RuntimeError(out["ttd_sync"].get("message") or "TTD 增量 STRM 未确认完成，暂停元数据处理")
+                out["confirmed"] = False
+                out["message"] = out["ttd_sync"].get("message") or "TTD 增量 STRM 未确认完成，等待核验"
+                return out
             with GuangyaCloudService(cfg.guangya) as cloud:
                 out["stage_three"] = run_step(
                     "stage_three", "最终媒体库整理与刮削",
@@ -1082,7 +1086,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     inputs={"mode": "organized", "expected_file_ids": sorted(expected_ids or [])},
                 )
                 if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
-                    raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
+                    out["confirmed"] = False
+                    out["message"] = out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，等待核验"
+                    return out
                 out["stage_three"] = run_step(
                     "stage_three", "最终媒体库整理与刮削",
                     lambda: _run_stage_three(cfg, db, cloud, progress_callback, run_step),
