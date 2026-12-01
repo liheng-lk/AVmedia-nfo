@@ -41,3 +41,49 @@ def test_running_tasks_are_marked_interrupted_after_restart(tmp_path):
     assert item is not None
     assert item["status"] == "interrupted"
     assert item["finished_at"]
+
+
+def test_task_events_are_durable_bounded_and_redacted(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.create("task-events", "事件测试", "scrape")
+    store.append_event(
+        "task-events",
+        "result",
+        {
+            "file": "/media/strm/example.strm",
+            "play_url": "https://example.test/play?token=private",
+            "detail": "Authorization: Bearer abc.def.ghi",
+        },
+    )
+
+    item = store.get("task-events")
+    assert item is not None
+    assert len(item["events"]) == 1
+    payload = item["events"][0]["data"]
+    assert payload["file"] == "/media/strm/example.strm"
+    assert "play_url" not in payload
+    assert "private" not in payload["detail"]
+    assert "abc.def.ghi" not in payload["detail"]
+
+
+def test_task_finish_rejects_unknown_or_already_finished_task(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    try:
+        store.finish("missing", "succeeded")
+        assert False, "unknown task must not silently finish"
+    except KeyError:
+        pass
+
+    store.create("task-once", "一次性任务", "scrape")
+    store.finish("task-once", "succeeded")
+    try:
+        store.finish("task-once", "failed")
+        assert False, "terminal task must not be overwritten"
+    except KeyError:
+        pass
+
+    try:
+        store.finish("task-once", "unknown")
+        assert False, "invalid terminal status must be rejected"
+    except ValueError:
+        pass
