@@ -105,7 +105,9 @@ class TaskRunStore:
                     finished_at TEXT DEFAULT '',
                     result_json TEXT DEFAULT '{}',
                     error TEXT DEFAULT '',
-                    owner_pid INTEGER NOT NULL DEFAULT 0
+                    owner_pid INTEGER NOT NULL DEFAULT 0,
+                    task_type TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '{}'
                 )
                 """
             )
@@ -116,6 +118,10 @@ class TaskRunStore:
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_runs)").fetchall()}
             if "owner_pid" not in columns:
                 conn.execute("ALTER TABLE task_runs ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0")
+            if "task_type" not in columns:
+                conn.execute("ALTER TABLE task_runs ADD COLUMN task_type TEXT NOT NULL DEFAULT ''")
+            if "payload_json" not in columns:
+                conn.execute("ALTER TABLE task_runs ADD COLUMN payload_json TEXT NOT NULL DEFAULT '{}'")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS task_events (
@@ -222,7 +228,7 @@ class TaskRunStore:
             )
             return int(cursor.rowcount)
 
-    def create(self, task_id: str, task_name: str, workspace: str = "") -> None:
+    def create(self, task_id: str, task_name: str, workspace: str = "", *, task_type: str = "", payload: Any = None) -> None:
         with self._lock, self._connect() as conn:
             # The DB lock serializes claims across multiple Uvicorn workers.
             conn.execute("BEGIN IMMEDIATE")
@@ -236,10 +242,10 @@ class TaskRunStore:
             conn.execute(
                 """
                 INSERT INTO task_runs
-                    (task_id, task_name, workspace, status, started_at, owner_pid)
-                VALUES (?, ?, ?, 'running', ?, ?)
+                    (task_id, task_name, workspace, status, started_at, owner_pid, task_type, payload_json)
+                VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
                 """,
-                (str(task_id), str(task_name)[:200], str(workspace)[:80], _now(), os.getpid()),
+                (str(task_id), str(task_name)[:200], str(workspace)[:80], _now(), os.getpid(), str(task_type)[:80], json.dumps(_sanitize(payload or {}), ensure_ascii=False)),
             )
             # Bound database growth while retaining the newest task records.
             conn.execute(
@@ -264,6 +270,35 @@ class TaskRunStore:
                 """,
                 (self.MAX_TASK_HISTORY,),
             )
+
+    def copy_resumable_steps(self, source_task_id: str, target_task_id: str) -> int:
+        """Copy checkpoints to a new run; never copy an in-flight external submission."""
+        with self._lock, self._connect() as conn:
+            source = conn.execute("SELECT status FROM task_runs WHERE task_id=?", (str(source_task_id),)).fetchone()
+            target = conn.execute("SELECT status FROM task_runs WHERE task_id=?", (str(target_task_id),)).fetchone()
+            if source is None or target is None:
+                raise KeyError("原任务或新任务不存在")
+            if source["status"] not in {"failed", "interrupted"}:
+                raise ValueError("只有失败或中断任务允许恢复")
+            if target["status"] != "running":
+                raise ValueError("恢复目标任务不在运行状态")
+            rows = conn.execute("SELECT * FROM task_steps WHERE task_id=? ORDER BY step_id", (str(source_task_id),)).fetchall()
+            if any(row["status"] == "awaiting_confirmation" for row in rows):
+                raise ValueError("存在尚未核验的外部任务，禁止恢复以免重复提交")
+            copied = 0
+            for row in rows:
+                status = "interrupted" if row["status"] == "running" else row["status"]
+                conn.execute(
+                    """INSERT INTO task_steps
+                    (task_id, step_key, step_name, status, started_at, finished_at,
+                     input_json, result_json, error, attempt)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (str(target_task_id), row["step_key"], row["step_name"], status,
+                     row["started_at"], row["finished_at"], row["input_json"],
+                     row["result_json"], row["error"], row["attempt"]),
+                )
+                copied += 1
+            return copied
 
     def plan_step(
         self, task_id: str, step_key: str, step_name: str, *, inputs: Any = None
@@ -463,7 +498,7 @@ class TaskRunStore:
             rows = conn.execute(
                 """
                 SELECT task_id, task_name, workspace, status, started_at,
-                       finished_at, error, result_json
+                       finished_at, error, result_json, task_type, payload_json
                 FROM task_runs ORDER BY started_at DESC LIMIT ? OFFSET ?
                 """,
                 (limit, offset),
