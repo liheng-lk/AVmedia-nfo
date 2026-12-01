@@ -1135,10 +1135,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         item = task_store.get(task_id)
         if item is None:
             raise HTTPException(status_code=404, detail="任务记录不存在")
-        if item.get("status") not in {"failed", "interrupted"}:
-            raise HTTPException(status_code=409, detail="只有失败或中断的任务可以恢复")
         if any(step.get("status") == "awaiting_confirmation" for step in item.get("steps", [])):
             raise HTTPException(status_code=409, detail="存在尚未核验的外部任务，请先核验 TTD / MDCz 状态，禁止重复提交")
+        if item.get("status") not in {"failed", "interrupted"}:
+            raise HTTPException(status_code=409, detail="只有失败或中断的任务可以恢复")
         payload = item.get("payload") or {}
         kind = item.get("task_type")
         token = resume_source_context.set(task_id)
