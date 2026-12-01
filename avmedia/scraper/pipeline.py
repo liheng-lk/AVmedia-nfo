@@ -308,7 +308,7 @@ class LocalStrmPipeline:
                         direct = ""
                         _, manifest = self._detect_code_and_manifest(path, fid, root_dir=root)
                         title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
-                        if fid and self.guangya_url_resolver:
+                        if self.scfg.guangya_direct_url_fallback and fid and self.guangya_url_resolver:
                             try:
                                 direct = self.guangya_url_resolver(fid)
                             except Exception:

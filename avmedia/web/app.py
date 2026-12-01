@@ -754,7 +754,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cloud_ctx = None
             try:
                 resolver = None
-                if mode == "uncoded" or (mode == "poster" and cfg.scraper.guangya_direct_url_fallback):
+                if cfg.scraper.guangya_direct_url_fallback and mode in {"uncoded", "poster"}:
                     auth = GuangyaAuthenticator(cfg.guangya)
                     has_creds = auth.creds.is_configured
                     auth.close()
