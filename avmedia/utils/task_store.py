@@ -80,6 +80,7 @@ class TaskRunStore:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA foreign_keys=ON")
         try:
             yield conn
             conn.commit()
@@ -130,6 +131,29 @@ class TaskRunStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_task_events_task "
                 "ON task_events(task_id, event_id)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS task_steps (
+                    step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    step_key TEXT NOT NULL,
+                    step_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    finished_at TEXT DEFAULT '',
+                    input_json TEXT NOT NULL DEFAULT '{}',
+                    result_json TEXT NOT NULL DEFAULT '{}',
+                    error TEXT NOT NULL DEFAULT '',
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(task_id, step_key),
+                    FOREIGN KEY(task_id) REFERENCES task_runs(task_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_task_steps_task "
+                "ON task_steps(task_id, step_id)"
             )
 
     def mark_interrupted(self, *, force: bool = False) -> int:
@@ -224,6 +248,122 @@ class TaskRunStore:
                 """,
                 (self.MAX_TASK_HISTORY,),
             )
+
+    def plan_step(
+        self, task_id: str, step_key: str, step_name: str, *, inputs: Any = None
+    ) -> dict[str, Any]:
+        """Create a durable step record without changing an already completed step."""
+        safe_inputs = json.dumps(
+            _sanitize(inputs if inputs is not None else {}),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        with self._lock, self._connect() as conn:
+            task = conn.execute(
+                "SELECT status FROM task_runs WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            if task is None:
+                raise KeyError(f"任务不存在: {task_id}")
+            if task["status"] != "running":
+                raise ValueError(f"任务不在运行状态，不能新增步骤: {task_id}")
+            conn.execute(
+                """
+                INSERT INTO task_steps(task_id, step_key, step_name, status, input_json)
+                VALUES (?, ?, ?, 'pending', ?)
+                ON CONFLICT(task_id, step_key) DO NOTHING
+                """,
+                (str(task_id), str(step_key)[:160], str(step_name)[:200], safe_inputs),
+            )
+            row = conn.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_key=?",
+                (str(task_id), str(step_key)),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("创建任务步骤记录失败")
+            if row["input_json"] != safe_inputs:
+                raise ValueError(f"步骤输入与首次执行不一致，拒绝复用: {step_key}")
+            return self._step_row(row)
+
+    def start_step(self, task_id: str, step_key: str) -> dict[str, Any]:
+        """Claim a pending/failed/interrupted step; succeeded steps are immutable."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                """
+                UPDATE task_steps
+                SET status='running', started_at=?, finished_at='', error='',
+                    attempt=attempt+1
+                WHERE task_id=? AND step_key=? AND status IN ('pending','failed','interrupted')
+                """,
+                (_now(), str(task_id), str(step_key)),
+            )
+            if cursor.rowcount != 1:
+                row = conn.execute(
+                    "SELECT status FROM task_steps WHERE task_id=? AND step_key=?",
+                    (str(task_id), str(step_key)),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(f"任务步骤不存在: {step_key}")
+                raise ValueError(f"步骤当前状态不可启动: {row['status']}")
+            row = conn.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_key=?",
+                (str(task_id), str(step_key)),
+            ).fetchone()
+            return self._step_row(row)
+
+    def finish_step(
+        self, task_id: str, step_key: str, status: str, *,
+        result: Any = None, error: str = "",
+    ) -> None:
+        if status not in {"succeeded", "failed", "skipped", "interrupted"}:
+            raise ValueError(f"不支持的步骤终态: {status}")
+        safe_result = json.dumps(
+            _sanitize(result if result is not None else {}),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        safe_error = str(_sanitize(error))[:2000]
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE task_steps
+                SET status=?, finished_at=?, result_json=?, error=?
+                WHERE task_id=? AND step_key=? AND status='running'
+                """,
+                (status, _now(), safe_result, safe_error, str(task_id), str(step_key)),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"步骤不存在或不处于运行状态: {step_key}")
+
+    @staticmethod
+    def _step_row(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            inputs = json.loads(row["input_json"] or "{}")
+        except (TypeError, ValueError):
+            inputs = {}
+        try:
+            result = json.loads(row["result_json"] or "{}")
+        except (TypeError, ValueError):
+            result = {}
+        return {
+            "step_key": row["step_key"],
+            "step_name": row["step_name"],
+            "status": row["status"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "inputs": inputs,
+            "result": result,
+            "error": row["error"],
+            "attempt": row["attempt"],
+        }
+
+    def list_steps(self, task_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM task_steps WHERE task_id=? ORDER BY step_id",
+                (str(task_id),),
+            ).fetchall()
+            return [self._step_row(row) for row in rows]
 
     def append_event(self, task_id: str, event_type: str, payload: Any = None) -> None:
         safe_payload = json.dumps(
