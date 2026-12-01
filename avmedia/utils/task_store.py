@@ -248,10 +248,10 @@ class TaskRunStore:
                 DELETE FROM task_events
                 WHERE task_id=? AND event_id NOT IN (
                     SELECT event_id FROM task_events
-                    WHERE task_id=? ORDER BY event_id DESC LIMIT 2000
+                    WHERE task_id=? ORDER BY event_id DESC LIMIT ?
                 )
                 """,
-                (str(task_id), str(task_id)),
+                (str(task_id), str(task_id), self.MAX_EVENTS_PER_TASK),
             )
 
     def finish(
