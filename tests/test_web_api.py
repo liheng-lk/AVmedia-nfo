@@ -267,6 +267,12 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     assert data["progress"]["active"] == []
     assert any(item.get("file") == str(source) for item in data["progress"]["items"])
     assert source.with_suffix(".nfo").exists()
+    history = client.get("/api/tasks/history", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["items"][0]["task_id"] == data["task"]["task_id"]
+    detail = client.get("/api/tasks/history/" + data["task"]["task_id"], headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "succeeded"
 
 
 def test_ttd_organized_sync_does_not_fallback_and_emby_refresh(tmp_path, monkeypatch):
