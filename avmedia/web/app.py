@@ -506,10 +506,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     {"id": str(item.get("ItemId") or ""), "name": str(item.get("Name") or "")}
                     for item in data if isinstance(item, dict)
                 ]}
-            if service == "strm":
-                root = Path(cfg.scraper.strm_library_dir)
+            if service in {"strm", "final"}:
+                root = Path(cfg.scraper.strm_library_dir if service == "strm" else cfg.scraper.final_media_dir)
                 if not root.is_dir():
-                    return {"ok": False, "message": "STRM 目录不存在，请检查挂载"}
+                    return {"ok": False, "message": "目录不存在，请检查 Compose volumes", "path": str(root)}
                 import os
                 writable = os.access(root, os.R_OK | os.W_OK | os.X_OK)
                 return {"ok": writable, "message": "目录可读写" if writable else "目录权限不足", "path": str(root)}
@@ -649,7 +649,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             if out["final_inventory"]["missing_metadata"]:
                 raise RuntimeError("最终媒体库元数据完整性检查未通过，禁止触发 Emby")
             if out["final_inventory"]["strm"] and cfg.emby.enabled:
-                progress.emit("phase", phase="Emby 媒体库刷新", detail="元数据完整性检查通过，提交刷新请求")
+                emby_state = _emby_info(cfg)
+                if not emby_state.get("authorized") or emby_state.get("mapping") is not True:
+                    raise RuntimeError("Emby 未授权或媒体库路径映射未确认；请检查 Emby 媒体库位置是否指向最终媒体目录")
+                progress.emit("phase", phase="Emby 媒体库刷新", detail="元数据完整性与容器路径映射检查通过，提交刷新请求")
                 accepted = pipe.notify_emby_refresh(force=True)
                 out["emby_refresh"] = {"accepted": accepted, "scan_confirmed": False,
                                        "message": "Emby 已接受刷新请求，实际扫描完成状态需在 Emby 中确认" if accepted else "Emby 未接受刷新请求"}
