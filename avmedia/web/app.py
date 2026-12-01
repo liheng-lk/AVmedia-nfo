@@ -776,28 +776,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             out: Dict[str, Any] = {}
             out["ttd_sync"] = _sync_ttd(cfg, "organized")
             if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
-                raise RuntimeError("TTD 增量 STRM 未确认完成，暂停元数据处理")
+                raise RuntimeError(out["ttd_sync"].get("message") or "TTD 增量 STRM 未确认完成，暂停元数据处理")
             with GuangyaCloudService(cfg.guangya) as cloud:
-                inv = _strm_inventory(cfg)
-                if inv["coded"]:
-                    if not cfg.mdcz.enabled:
-                        raise RuntimeError("检测到有番号 STRM，但 MDCz 未配置")
-                    with MdcxClient(cfg.mdcz) as mdcz:
-                        out["mdcz"] = mdcz.scrape_directory(str(Path(cfg.mdcz.media_root) / "有番号"), progress=progress.emit)
-                else:
-                    out["mdcz"] = {"skipped": True, "reason": "没有有番号 STRM"}
-                if inv["uncoded"]:
-                    with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-                        out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit)
-                else:
-                    out["uncoded"] = {"skipped": True, "reason": "没有无番号 STRM"}
-                mdcz_new = out.get("mdcz", {}).get("status") == "completed"
-                ffmpeg_new = out.get("uncoded", {}).get("success", 0) > 0
-                if cfg.emby.enabled and (mdcz_new or ffmpeg_new):
-                    with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-                        out["emby_refreshed"] = pipe.notify_emby_refresh(force=True)
+                out["stage_three"] = _run_stage_three(cfg, db, cloud)
             return out
-        return _run_background("增量媒体工作流（TTD → MDCz / FFmpeg → Emby）", _job)
+        return _run_background("增量媒体工作流（TTD → 最终媒体库 → MDCz / FFmpeg → Emby）", _job)
 
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
     def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
@@ -807,47 +790,28 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
-            folder_ids: list[str] = []
             with GuangyaCloudService(cfg.guangya) as cloud:
                 if cfg.organize.enabled:
-                    org_rep = CloudOrganizer(cfg.organize, cloud, db).run(dry_run=False, progress=progress.emit)
+                    if cfg.organize.verify_metadata_on_organize:
+                        with MetadataAggregator(cfg.scraper) as metadata:
+                            organizer = CloudOrganizer(cfg.organize, cloud, db,
+                                                       metadata_lookup=metadata.scrape_with_status)
+                            org_rep = organizer.run(dry_run=False, progress=progress.emit)
+                    else:
+                        org_rep = CloudOrganizer(cfg.organize, cloud, db).run(
+                            dry_run=False, progress=progress.emit)
                     out["organize"] = org_rep.to_dict()
-                    folder_ids = list(org_rep.top_dir_ids.values())
                     if org_rep.dry_run:
                         progress.emit("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
                         return out
-                if out.get("organize", {}).get("errors"):
-                    progress.emit("message", detail="网盘整理存在失败项，停止后续操作")
-                    return out
+                    if org_rep.errors:
+                        raise RuntimeError(f"网盘整理有 {org_rep.errors} 项错误，暂停 TTD 和后续刮削")
                 out["ttd_sync"] = _sync_ttd(cfg, "organized", cloud)
-                if not out['ttd_sync'].get('confirmed') or not out['ttd_sync'].get('triggered'):
-                    progress.emit('message', detail='TTD 未确认同步完成，暂停后续刮削；请在 TTD 确认后手动启动刮削')
-                    out['scrape'] = {'skipped': True, 'reason': 'TTD 未确认完成'}
-                    return out
-                if cfg.scraper.enabled:
-                    coded_count = int(out.get("organize", {}).get("organized_coded", 0))
-                    uncoded_count = int(out.get("organize", {}).get("organized_uncoded", 0))
-                    if coded_count:
-                        if not cfg.mdcz.enabled:
-                            raise RuntimeError("有番号媒体已整理，但 MDCz 未启用；请配置 Automation API Key 和媒体库路径")
-                        numbered_path = str(Path(cfg.mdcz.media_root) / "有番号")
-                        progress.emit("phase", phase="有番号 · MDCz", detail="提交有番号目录并等待刮削完成")
-                        with MdcxClient(cfg.mdcz) as mdcz:
-                            out["mdcz"] = mdcz.scrape_directory(numbered_path, progress=progress.emit)
-                    else:
-                        out["mdcz"] = {"skipped": True, "reason": "本次没有有番号视频"}
-                    if uncoded_count:
-                        progress.emit("phase", phase="无番号 · FFmpeg", detail="从 STRM 对应的光鸭视频流提取媒体信息与截图")
-                        with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-                            out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit)
-                    else:
-                        out["uncoded"] = {"skipped": True, "reason": "本次没有无番号视频"}
-                    if cfg.emby.enabled and (coded_count or uncoded_count):
-                        with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-                            out["emby_refreshed"] = pipe.notify_emby_refresh(force=True)
-                return out
-
-        return _run_background("全流程流水线 (网盘整理 → TTD 同步 → 本地刮削)", _job)
+                if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
+                    raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
+                out["stage_three"] = _run_stage_three(cfg, db, cloud)
+            return out
+        return _run_background("全流程（网盘整理 → TTD 中间库 → 最终媒体库刮削 → Emby）", _job)
 
     # ------------------------------------------------------------------
     # Pending Unknowns Workbench ("待人工完善" 列表、海报预览、whos.tv 识图辅助、手动补番号)
