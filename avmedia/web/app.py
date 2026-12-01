@@ -224,11 +224,21 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 return result
             except BaseException as exc:
                 safe_error = sanitize_task_text(exc)
+                # A timeout after a remote submit may mean the provider accepted it.
+                # Hold these steps for reconciliation instead of blindly submitting twice.
+                uncertain_external = step_key in {
+                    "ttd_sync", "stage3.mdcz", "emby_refresh", "stage3.emby_refresh"
+                }
+                failure_status = "awaiting_confirmation" if uncertain_external else "failed"
                 try:
-                    task_store.finish_step(task_id, step_key, "failed", error=safe_error)
+                    task_store.finish_step(task_id, step_key, failure_status, error=safe_error)
                 except Exception:
                     logger.exception("无法记录步骤失败状态: %s/%s", task_id, step_key)
-                emit_progress("step", step=step_key, status="failed", detail=safe_error)
+                emit_progress(
+                    "step", step=step_key, status=failure_status,
+                    detail=("远程请求结果不确定，需先核验服务端状态，禁止自动重提：" + safe_error)
+                    if uncertain_external else safe_error,
+                )
                 raise
 
         task_state.update({
