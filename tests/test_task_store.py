@@ -182,3 +182,23 @@ def test_restart_marks_running_steps_interrupted(tmp_path):
     assert item is not None
     assert item["status"] == "interrupted"
     assert item["steps"][0]["status"] == "interrupted"
+
+
+def test_unconfirmed_step_is_held_for_reconciliation_not_replayed(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.create("task-pending", "外部任务", "strm")
+    store.plan_step("task-pending", "ttd", "TTD 同步", inputs={"mode": "organized"})
+    store.start_step("task-pending", "ttd")
+    store.finish_step(
+        "task-pending", "ttd", "awaiting_confirmation",
+        result={"triggered": True, "confirmed": False, "task_id": "remote-1"},
+    )
+
+    step = store.get("task-pending")["steps"][0]
+    assert step["status"] == "awaiting_confirmation"
+    assert step["result"]["task_id"] == "remote-1"
+    try:
+        store.start_step("task-pending", "ttd")
+        assert False, "unconfirmed remote tasks must not be submitted twice"
+    except ValueError:
+        pass
