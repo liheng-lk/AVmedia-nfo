@@ -315,6 +315,8 @@ class LocalStrmPipeline:
                                 logger.warning("网盘直链获取失败，尝试原 STRM 链接")
                         source_url = direct or url
                         media_info = self.screenshot.probe_media_info(source_url)
+                        if not any(media_info.get(key) for key in ("duration_sec", "video_codec", "width", "height", "audio_codec")):
+                            raise RuntimeError("ffprobe 未提取到有效媒体参数，未生成不完整的无番号 NFO")
                         if overwrite or not nfo.exists():
                             xml = build_uncoded_nfo_xml(title=title, unique_key=str(path.relative_to(root).with_suffix("")),
                                                         default_plot=self.scfg.unknown_default_plot,

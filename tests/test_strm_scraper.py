@@ -335,16 +335,21 @@ def test_uncoded_manual_uses_cloud_link_first(tmp_path, monkeypatch):
     path=folder/"旅行记录.strm"
     path.write_text("http://localhost/playgy/1960000000000000099",encoding="utf-8")
     calls=[]
+    probe_calls=[]
     with LocalStrmPipeline(cfg,StateDatabase(tmp_path/"state.db"),guangya_url_resolver=lambda fid: "https://example.test/direct.mp4") as pipe:
         def capture(url,target,**kwargs):
             calls.append(url)
             target.write_bytes(b"fake-poster")
             return target
+        def probe(url):
+            probe_calls.append(url)
+            return {"duration_sec":3600,"video_codec":"h264","width":1920,"height":1080,"audio_codec":"aac","audio_channels":2}
         monkeypatch.setattr(pipe.screenshot,"extract_poster",capture)
-        monkeypatch.setattr(pipe.screenshot,"probe_media_info",lambda url: {"duration_sec":3600,"video_codec":"h264","width":1920,"height":1080,"audio_codec":"aac","audio_channels":2})
+        monkeypatch.setattr(pipe.screenshot,"probe_media_info",probe)
         result=pipe.run_outputs("uncoded")
         assert result["success"]==1 and path.with_suffix(".nfo").exists()
         assert calls==["https://example.test/direct.mp4"]
+        assert probe_calls==["https://example.test/direct.mp4"]
         assert pipe.run_outputs("uncoded")["skipped"]==1
 
 
@@ -401,3 +406,18 @@ def test_publish_strm_to_separate_final_media_root_and_keep_staging_immutable(tm
         assert third["updated"] == 1 and third["errors"] == 0
         assert not final_uncoded.with_suffix(".nfo").exists()
         assert not (final_uncoded.parent / "poster.jpg").exists()
+
+
+def test_uncoded_requires_valid_ffprobe_metadata_before_nfo(tmp_path):
+    cfg=AppConfig()
+    root=tmp_path/"library"
+    folder=root/"无番号"/"旅行记录"
+    folder.mkdir(parents=True)
+    path=folder/"旅行记录.strm"
+    path.write_text("http://localhost/playgy/1960000000000000099",encoding="utf-8")
+    with LocalStrmPipeline(cfg,StateDatabase(tmp_path/"state.db"),guangya_url_resolver=lambda fid:"https://example.test/direct.mp4") as pipe:
+        pipe.screenshot.probe_media_info=lambda url: {}
+        pipe.screenshot.extract_poster=lambda url,target,**kwargs: target
+        result=pipe.run_outputs("uncoded",root_dir=root)
+    assert result["errors"] == 1
+    assert not path.with_suffix(".nfo").exists()
