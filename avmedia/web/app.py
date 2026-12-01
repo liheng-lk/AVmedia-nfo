@@ -850,7 +850,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
-                return _run_stage_three(cfg, db, cloud)
+                return _run_stage_three(cfg, db, cloud, progress_callback)
 
         label = "阶段三：本地 STRM 刮削"
         return _run_background(label, _job)
