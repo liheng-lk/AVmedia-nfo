@@ -25,7 +25,7 @@ AVmedia-nfo 是一套面向个人媒体库的自动化解决方案，专为「�
 ## 核心设计约束
 
 1. **网盘纯净整理**：只在光鸭云盘执行小文件过滤、编号标准化重命名与目录分类归档，**绝不在网盘生成或上传任何 NFO 与海报图片**。
-2. **仅刮削本地 STRM**：所有元数据刮削、封面裁切与无编码关键帧截图均针对本地 `.strm` 目录执行，**不下载完整原视频、不改动网盘源文件**。
+2. **中间库与最终库隔离**：TTD 只向 STRM 中间库生成 `.strm`；AVmedia 校验后将 STRM 发布到最终媒体库，再由 MDCz / FFmpeg 生成元数据，**不下载完整原视频、不改动网盘源文件**。
 3. **光鸭官方 API 认证**：内置光鸭官方 OAuth 设备码**扫码登录**与**短信验证码登录**（基于官方 `account.guangyapan.com` 接口与 `guangyaclient`），支持 `refresh_token` 自动无感续期。
 4. **TgtoDrive (TTD) 联动**：由 TgtoDrive 负责光鸭目录全量与增量 `.strm` 生成（`/playgy/{file_id}` 302 直链播放），支持 OpenAPI 触发与共享卷增量扫描。
 5. **Emby NFO 读取器优先兼容**：生成的 `<同名>.nfo`、`poster.jpg`、`fanart.jpg` 完全符合 Emby / Jellyfin NFO 标准。
@@ -107,7 +107,7 @@ docker compose up -d
 | TgtoDrive | http://NAS_IP:12366 |
 | Emby | http://NAS_IP:8096 |
 
-两种版本首次启动均可自动生成 config/config.yaml。首次整理前务必启用 organize.dry_run: true 并核对网盘路径。Emby 媒体库需自行添加 /media/adult，联动需设置 API Key、库 ID 并启用。/media/adult 默认沿用旧版最终媒体路径，便于保留已有媒体库；/media/strm 是新建的 TTD 中间库。请勿将填入真实密码的 Compose 文件提交到公开仓库；密码包含美元符号时按 Compose 规则使用双美元符号转义。
+两种版本首次启动均可自动生成 config/config.yaml。首次整理前务必执行扫描预览并核对网盘路径。Emby 媒体库需自行添加 /media/adult，联动需设置 API Key、库 ID 并启用。升级旧版时，系统会把原来共用的 /media/adult 自动保留为最终媒体库，并把 TTD 中间库迁移到 /media/strm；首次升级后请确认 TTD 的 /app/strm 映射到新中间目录，并执行一次 TTD 全量同步/重建。不要删除原 /media/adult。/media/adult 默认沿用旧版最终媒体路径，便于保留已有媒体库；/media/strm 是新建的 TTD 中间库。请勿将填入真实密码的 Compose 文件提交到公开仓库；密码包含美元符号时按 Compose 规则使用双美元符号转义。
 
 ---
 
@@ -191,7 +191,7 @@ MDCz API 只处理「有番号」子目录。无番号分支使用 TTD STRM 中�
 
 ### 工作流安全
 
-必须先执行扫描预览，确认分类与目标路径后才能启动完整流程。番号无法识别的视频进入「无番号」，不作为无效文件删除；读取失败、移动冲突等进入异常统计。TTD 未确认完成时不启动元数据阶段。MDCz 对已登记文件返回 duplicate 时按幂等无新增任务处理，不将其冒充为新刮削完成。Emby 刷新仅在元数据分支结束后触发。
+必须先执行扫描预览，确认分类与目标路径后才能启动完整流程。番号无法识别的视频进入「无番号」，不作为无效文件删除；读取失败、移动冲突等进入异常统计。TTD 未确认完成时不启动元数据阶段。MDCz 对已登记文件返回 duplicate 时，只有最终目录中的 NFO 与海报均通过磁盘校验才视为已完成；缺少元数据时阻止 Emby 刷新。Emby 刷新仅在元数据分支结束后触发。
 
 
 V3 详细工作流说明：[docs/MEDIA_WORKFLOW_V3.md](docs/MEDIA_WORKFLOW_V3.md)。
