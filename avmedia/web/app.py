@@ -25,6 +25,7 @@ from avmedia.scraper.aggregator import MetadataAggregator
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.scraper.inventory import inspect_media_branch
 from avmedia.ttd.client import TgtoDriveClient, extract_guangya_file_id, read_strm_url
+from avmedia.ttd.validation import validate_strm_manifest
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
 from avmedia.utils.progress import TaskProgress
 from avmedia.web.auth import get_session_user
@@ -709,6 +710,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         if result.get("confirmed") and after.get("invalid", 0) > before.get("invalid", 0):
             result["triggered"] = False
             result["message"] = "TTD 新增了无法解析光鸭 file_id 的 STRM，已阻止进入刮削阶段"
+        if result.get("confirmed") and mode == "organized":
+            manifest_check = validate_strm_manifest(
+                cfg.scraper.strm_library_dir, get_db(cfg),
+                coded_dir=cfg.scraper.coded_subdir, uncoded_dir=cfg.scraper.uncoded_subdir,
+            )
+            result["manifest_check"] = manifest_check
+            if not manifest_check["ok"]:
+                result["triggered"] = False
+                result["message"] = f"STRM 来源核对失败 {manifest_check['errors']} 项，已阻止进入刮削阶段"
         if not result.get("triggered") or not result.get("confirmed"):
             progress.emit("message", detail=result.get("message") or "TTD 未确认 STRM 生成完成")
         return result
