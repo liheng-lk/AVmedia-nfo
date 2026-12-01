@@ -792,6 +792,21 @@ class LocalStrmPipeline:
 
         strm_url = read_strm_url(dest_strm)
         file_id = extract_guangya_file_id(strm_url)
+        old_manifest = self.db.lookup_manifest(file_id=file_id) if file_id else None
+        if file_id:
+            self.db.save_manifest_entry(
+                file_id=file_id,
+                original_name=str((old_manifest or {}).get("original_name") or src_strm.name),
+                new_name=dest_strm.name,
+                folder_name=parsed.code,
+                target_rel_dir=f"{self.scfg.coded_subdir}/{parsed.code}",
+                code=parsed.code,
+                candidate_code=parsed.code,
+                has_chinese_sub=parsed.has_chinese_sub,
+                size_bytes=dest_strm.stat().st_size,
+                metadata_status="manual",
+                metadata_title=str((old_manifest or {}).get("metadata_title") or ""),
+            )
         res = self._run_coded_branch(
             strm_file=dest_strm,
             strm_mtime=dest_strm.stat().st_mtime,
@@ -800,7 +815,7 @@ class LocalStrmPipeline:
             parsed=parsed,
             manifest=None,
         )
-        if self.config.emby.enabled:
+        if self.config.emby.enabled and res.status == "ok":
             self.notify_emby_refresh()
         return res
 

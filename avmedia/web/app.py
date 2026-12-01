@@ -666,6 +666,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def _sync_ttd(cfg, mode, cloud=None):
         progress.emit("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
         before = _strm_inventory(cfg)
+        if not Path(cfg.scraper.strm_library_dir).is_absolute() or not Path(cfg.tgtodrive.strm_output_dir).is_absolute():
+            raise ValueError("AVmedia 与 TTD 的 STRM 中间目录必须配置为绝对路径")
+        if not Path(cfg.scraper.final_media_dir).is_absolute():
+            raise ValueError("最终媒体目录必须配置为绝对路径")
         staging_root = Path(cfg.scraper.strm_library_dir).resolve()
         ttd_local_root = Path(cfg.tgtodrive.strm_output_dir).resolve()
         final_root = Path(cfg.scraper.final_media_dir).resolve()
