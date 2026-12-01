@@ -574,14 +574,19 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         branch = root / subdir
         files = sorted(path for path in branch.rglob("*.strm")
                        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root))
+        folders = sorted({path.parent for path in files})
         missing = []
-        for path in files:
-            nfo_candidates = (path.with_suffix(".nfo"), path.parent / "movie.nfo")
-            poster = path.parent / "poster.jpg"
-            if not any(item.is_file() and item.stat().st_size > 0 for item in nfo_candidates) or not poster.is_file() or poster.stat().st_size <= 0:
-                missing.append(str(path))
-        return {"path": str(branch), "strm": len(files), "complete": len(files) - len(missing),
-                "missing_metadata": len(missing), "missing_files": missing[-100:]}
+        complete = 0
+        for folder in folders:
+            has_nfo = any(item.is_file() and item.stat().st_size > 0
+                           for item in (*folder.glob("*.nfo"), folder / "movie.nfo"))
+            poster = folder / "poster.jpg"
+            if has_nfo and poster.is_file() and poster.stat().st_size > 0:
+                complete += sum(path.parent == folder for path in files)
+            else:
+                missing.extend(str(path) for path in files if path.parent == folder)
+        return {"path": str(branch), "strm": len(files), "complete": complete,
+                "missing_metadata": len(files) - complete, "missing_files": missing[-100:]}
 
     def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService) -> Dict[str, Any]:
         """Publish staged STRM, finish MDCz/FFmpeg metadata, then notify Emby."""

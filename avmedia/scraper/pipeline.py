@@ -218,6 +218,7 @@ class LocalStrmPipeline:
             status, detail = "error", ""
             target = final_root / relative
             emit("start", key=str(source), file=str(source))
+            file_id = ""
             try:
                 if not relative.parts or relative.parts[0] not in categories:
                     raise ValueError("STRM 不在有番号/无番号分类目录内")
@@ -257,7 +258,7 @@ class LocalStrmPipeline:
                 counts["errors"] += 1
                 logger.warning("[最终媒体库] 发布失败 %s: %s", source, exc)
             counts["processed"] += 1
-            item = {"source": str(source), "target": str(target), "file_id": extract_guangya_file_id(read_strm_url(source)) if source.exists() else "",
+            item = {"source": str(source), "target": str(target), "file_id": file_id,
                     "status": status, "detail": detail}
             items.append(item)
             emit("result", key=str(source), file=str(source), target=str(target),
@@ -390,9 +391,10 @@ class LocalStrmPipeline:
         )
         # Stage 1 may have parsed a syntactically valid but unverified candidate.
         # Preserve that classification across the STRM hand-off using the file-id manifest.
-        if manifest and manifest.get("metadata_status") == "not_found":
+        force_uncoded = bool(manifest and manifest.get("metadata_status") == "not_found")
+        if force_uncoded:
             parsed = replace(parsed, code=None, prefix="", number="", category="unknown")
-        if not parsed.is_coded:
+        if not force_uncoded and not parsed.is_coded:
             parent_parsed = parse_media_filename(
                 f"{strm_file.parent.name}.strm",
                 fc2_prefix_style=self.config.organize.fc2_prefix_style,
@@ -401,7 +403,7 @@ class LocalStrmPipeline:
             if parent_parsed.is_coded:
                 parsed = parent_parsed
 
-        if not parsed.is_coded and manifest and manifest.get("code"):
+        if not force_uncoded and not parsed.is_coded and manifest and manifest.get("code"):
             m_code = str(manifest["code"])
             m_parsed = parse_media_filename(
                 f"{m_code}.strm",
