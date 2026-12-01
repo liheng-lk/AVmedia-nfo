@@ -114,7 +114,7 @@ th{position:sticky;top:0;z-index:1}
   <div class="zone-title"><div class="zone-num">01</div><div><div class="eyebrow">INPUT</div><h2 id="inputHeading">输入口</h2></div><span class="zone-note">准备来源</span></div>
   <div class="zone-body">
    <div class="account-line"><div class="account-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 18a4 4 0 1 1 .7-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9Z"/></svg></div><div class="account-info"><b>光鸭网盘</b><small id="accountName">等待验证</small></div><button class="btn subtle smallbtn" onclick="openSettings(true)" id="loginBtn">登录</button></div>
-   <div class="input-group"><label for="activeLibrary">当前媒体库</label><div class="source-row"><select id="activeLibrary" onchange="applyMediaLibrary(this.value)" style="flex:1;min-width:0"><option value="">加载媒体库…</option></select><button class="btn ghost" onclick="openMediaLibraries()">管理</button></div></div>
+   <div class="input-group"><label for="activeLibrary">当前媒体库</label><div class="source-row"><select id="activeLibrary" onchange="selectMediaLibrary(this.value)" style="flex:1;min-width:0"><option value="">加载媒体库…</option></select><button class="btn ghost" onclick="openMediaLibraries()">管理</button></div></div>
    <div class="input-group"><label for="sourceDirs">源目录 <span>可添加多个</span></label><textarea id="sourceDirs" rows="3" placeholder="选择待整理的目录"></textarea><button class="btn ghost pick-btn" onclick="openPicker('source')">＋ 选择源目录</button></div>
    <div class="input-group"><label for="targetDir">归档目标</label><input id="targetDir" placeholder="请选择整理目录"><button class="btn ghost pick-btn" onclick="openPicker('target')">选择目标目录</button></div>
    <div class="input-group"><label for="strmDir">STRM 中间库（AVmedia）</label><input id="strmDir" placeholder="/media/strm"><button class="btn ghost pick-btn" onclick="openPicker('local')">浏览本地目录</button></div>
@@ -176,7 +176,7 @@ th{position:sticky;top:0;z-index:1}
   <div class="field full"><label>光鸭来源目录（每行一个）</label><textarea id="libCloudSources" placeholder="/待整理"></textarea></div>
   <div class="field full"><label>光鸭归档目录</label><input id="libCloudArchive" placeholder="/AV整理库"></div>
   <div class="field"><label>STRM 中间目录（AVmedia）</label><input id="libStaging" placeholder="/media/strm"></div>
-  <div class="field"><label>STRM 整理来源目录（AVmedia）</label><input id="libSource" placeholder="/media/strm"></div>
+  <div class="field"><label>STRM 处理来源（固定使用中间库）</label><input id="libSource" placeholder="/media/strm" readonly></div>
   <div class="field"><label>最终媒体库目录（AVmedia）</label><input id="libOutput" placeholder="/media/adult"></div>
   <div class="field"><label>TTD 容器内 STRM 目录</label><input id="libTtd" placeholder="/app/strm"></div>
   <div class="field"><label>MDCz 容器内媒体目录</label><input id="libMdcz" placeholder="/media/adult"></div>
@@ -217,6 +217,7 @@ function syncActiveLibrary(p){
 }
 async function loadMediaLibraries(){
  const result=await api("/api/media-libraries");mediaLibraries=result.items||[];
+ activeLibraryId=result.active_id||cfg?.active_media_library_id||mediaLibraries[0]?.id||"";
  if(!mediaLibraries.some(x=>x.id===activeLibraryId))activeLibraryId=mediaLibraries[0]?.id||"";
  const select=$("activeLibrary");select.replaceChildren();
  for(const lib of mediaLibraries){const option=document.createElement("option");option.value=lib.id;option.textContent=lib.name;select.append(option)}
@@ -227,10 +228,17 @@ async function loadMediaLibraries(){
 function applyMediaLibrary(id,clear=true){
  const lib=mediaLibraries.find(x=>x.id===id);if(!lib)return;
  activeLibraryId=id;$("activeLibrary").value=id;
- $("sourceDirs").value=(lib.cloud_source_dirs||[]).join("\\n");$("targetDir").value=lib.cloud_archive_dir||"";
+ $("sourceDirs").value=(lib.cloud_source_dirs||[]).join("\n");$("targetDir").value=lib.cloud_archive_dir||"";
  $("strmDir").value=lib.strm_staging_dir||"/media/strm";$("finalMediaDir").value=lib.media_output_dir||"/media/adult";
  $("ttdContainerDir").value=lib.ttd_container_dir||"/app/strm";$("mdczRoot").value=lib.mdcz_media_root||"/media/adult";$("embyPath").value=lib.emby_media_path||"/media/adult";
  if(clear)clearPreview();mountInfo();
+}
+async function selectMediaLibrary(id){
+ if(taskBusy||requestBusy)return toast("任务运行中，暂不能切换媒体库");
+ try{
+  const result=await api("/api/media-libraries/"+encodeURIComponent(id)+"/activate",{method:"POST"});
+  cfg=result.config;activeLibraryId=result.active_id;applyMediaLibrary(activeLibraryId);toast("已切换媒体库："+mediaLibraries.find(x=>x.id===id)?.name);
+ }catch(e){$("activeLibrary").value=activeLibraryId;toast("切换媒体库失败："+e.message)}
 }
 function renderMediaLibraryList(){
  const box=$("libraryList");if(!box)return;box.replaceChildren();
@@ -239,21 +247,22 @@ function renderMediaLibraryList(){
 }
 function editMediaLibrary(id){
  const lib=mediaLibraries.find(x=>x.id===id);if(!lib)return;selectedLibraryId=id;
- $("libId").value=lib.id;$("libName").value=lib.name;$("libCloudSources").value=(lib.cloud_source_dirs||[]).join("\\n");$("libCloudArchive").value=lib.cloud_archive_dir||"";
- $("libStaging").value=lib.strm_staging_dir||"";$("libSource").value=lib.strm_source_dir||"";$("libOutput").value=lib.media_output_dir||"";
+ $("libId").value=lib.id;$("libName").value=lib.name;$("libCloudSources").value=(lib.cloud_source_dirs||[]).join("\n");$("libCloudArchive").value=lib.cloud_archive_dir||"";
+ $("libStaging").value=lib.strm_staging_dir||"";$("libSource").value=lib.strm_staging_dir||"";$("libOutput").value=lib.media_output_dir||"";
  $("libTtd").value=lib.ttd_container_dir||"";$("libMdcz").value=lib.mdcz_media_root||"";$("libEmby").value=lib.emby_media_path||"";renderMediaLibraryList();
 }
 function newMediaLibrary(){selectedLibraryId="";for(const id of ["libId","libName","libCloudSources","libCloudArchive","libStaging","libSource","libOutput","libTtd","libMdcz","libEmby"])$(id).value="";$("libStaging").value="/media/strm";$("libSource").value="/media/strm";$("libOutput").value="/media/adult";$("libTtd").value="/app/strm";$("libMdcz").value="/media/adult";$("libEmby").value="/media/adult";renderMediaLibraryList()}
 async function openMediaLibraries(){try{await loadMediaLibraries();if(selectedLibraryId)editMediaLibrary(selectedLibraryId);else if(mediaLibraries[0])editMediaLibrary(mediaLibraries[0].id);else newMediaLibrary();$("mediaLibraryDialog").showModal()}catch(e){toast("读取媒体库失败："+e.message)}}
 async function saveMediaLibrary(){
- const payload={id:$("libId").value,name:$("libName").value.trim(),enabled:true,cloud_source_dirs:$("libCloudSources").value.split("\\n").map(x=>x.trim()).filter(Boolean),cloud_archive_dir:$("libCloudArchive").value.trim(),strm_staging_dir:$("libStaging").value.trim(),strm_source_dir:$("libSource").value.trim(),media_output_dir:$("libOutput").value.trim(),ttd_container_dir:$("libTtd").value.trim(),mdcz_media_root:$("libMdcz").value.trim(),emby_media_path:$("libEmby").value.trim()};
+ $("libSource").value=$("libStaging").value.trim();
+ const payload={id:$("libId").value,name:$("libName").value.trim(),enabled:true,cloud_source_dirs:$("libCloudSources").value.split("\n").map(x=>x.trim()).filter(Boolean),cloud_archive_dir:$("libCloudArchive").value.trim(),strm_staging_dir:$("libStaging").value.trim(),strm_source_dir:$("libStaging").value.trim(),media_output_dir:$("libOutput").value.trim(),ttd_container_dir:$("libTtd").value.trim(),mdcz_media_root:$("libMdcz").value.trim(),emby_media_path:$("libEmby").value.trim()};
  try{const result=payload.id?await api("/api/media-libraries/"+encodeURIComponent(payload.id),{method:"PUT",body:JSON.stringify(payload)}):await api("/api/media-libraries",{method:"POST",body:JSON.stringify(payload)});
- selectedLibraryId=result.item.id;activeLibraryId=result.item.id;cfg=await api("/api/config");await loadMediaLibraries();editMediaLibrary(selectedLibraryId);applyMediaLibrary(activeLibraryId);toast("媒体库已保存");
+ selectedLibraryId=result.item.id;await loadMediaLibraries();editMediaLibrary(selectedLibraryId);await selectMediaLibrary(selectedLibraryId);$("mediaLibraryDialog").close();toast("媒体库已保存并启用");
  }catch(e){toast("保存媒体库失败："+e.message)}
 }
 async function deleteMediaLibrary(){
  if(!selectedLibraryId)return toast("请先选择媒体库");if(!confirm("确定删除媒体库配置？不会删除任何媒体文件。"))return;
- try{await api("/api/media-libraries/"+encodeURIComponent(selectedLibraryId),{method:"DELETE"});selectedLibraryId="";await loadMediaLibraries();if(mediaLibraries[0]){editMediaLibrary(mediaLibraries[0].id);applyMediaLibrary(mediaLibraries[0].id)}else newMediaLibrary();toast("媒体库配置已删除")}catch(e){toast("删除失败："+e.message)}
+ try{await api("/api/media-libraries/"+encodeURIComponent(selectedLibraryId),{method:"DELETE"});selectedLibraryId="";await loadMediaLibraries();if(mediaLibraries[0]){editMediaLibrary(mediaLibraries[0].id);await selectMediaLibrary(mediaLibraries[0].id)}else newMediaLibrary();toast("媒体库配置已删除")}catch(e){toast("删除失败："+e.message)}
 }
 async function saveSettings(quiet=false){if(!cfg)throw Error("配置尚未加载");if(taskBusy)throw Error("任务运行中，暂不能修改配置");const p=JSON.parse(JSON.stringify(cfg));p.organize.source_dirs=$("sourceDirs").value.split("\n").map(x=>x.trim()).filter(Boolean);p.organize.target_root_dir=$("targetDir").value.trim();p.organize.coded_dir_template=$("codedTemplate").value.trim();p.organize.verify_metadata_on_organize=$("metadataVerify").value==="true";p.organize.min_video_size_mb=Number($("minSize").value||0);p.organize.enable_small_file_filter=$("smallFilter").value==="true";p.tgtodrive.base_url=$("ttdUrl").value.trim();p.tgtodrive.openapi_token=$("ttdToken").value.trim();p.tgtodrive.container_strm_dir=$("ttdContainerDir").value.trim();p.scraper.strm_library_dir=$("strmDir").value.trim();p.scraper.final_media_dir=$("finalMediaDir").value.trim();p.tgtodrive.strm_output_dir=p.scraper.strm_library_dir;p.mdcz.enabled=$("mdczEnabled").value==="true";p.mdcz.base_url=$("mdczUrl").value.trim();p.mdcz.api_key=$("mdczKey").value.trim();p.mdcz.media_root=$("mdczRoot").value.trim();p.schedule.enable_scheduler=$("schedulerEnabled").value==="true";p.schedule.auto_pipeline=$("autoPipeline").value==="true";p.schedule.pipeline_interval_min=Number($("pipelineInterval").value||30);p.emby.server_url=$("embyUrl").value.trim();p.emby.api_key=$("embyKey").value.trim();p.emby.library_id=$("embyLibrary").value.trim();p.emby.enabled=$("embyEnabled").value==="true";p.emby.media_path=$("embyPath").value.trim();syncActiveLibrary(p);const r=await api("/api/config",{method:"PUT",body:JSON.stringify(p)});cfg=r.config;mountInfo();if(!quiet){toast("配置已保存");refreshDashboard()}return true}
 async function saveFromDrawer(){try{await saveSettings()}catch(e){toast("保存失败："+e.message)}}
