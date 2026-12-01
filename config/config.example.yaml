@@ -55,7 +55,7 @@ organize:
   coded_filename_template: "{code}{part}{sub}.{ext}"
   keep_chinese_sub_suffix: false
 
-  # 3) 网盘分类归档目录规则（TgtoDrive 同步此目录后即可 1:1 映射到本地 /media/adult）
+  # 3) 网盘分类归档目录规则（TgtoDrive 同步后先写入 /media/strm 中间库，再发布到最终 /media/adult）
   organize_folders: true
   coded_dir_template: "有番号/{code}"                 # 也可改为 "有番号/{maker}/{code}" 或 "有番号/{actor}/{code}"
   # 无番号视频固定按 无番号/原文件主名/ 归档（旧目录模板不再生效）。
@@ -95,7 +95,7 @@ tgtodrive:
 scraper:
   enabled: true
   strm_library_dir: "/media/strm"
-  final_media_dir: "/media/library"
+  final_media_dir: "/media/adult"
   organize_loose_strm: true
   coded_subdir: "有番号"
   uncoded_subdir: "无番号"
@@ -147,7 +147,7 @@ mdcz:
   enabled: false
   base_url: "http://127.0.0.1:3838"
   api_key: ""
-  media_root: "/media/library"
+  media_root: "/media/adult"
   timeout_sec: 21600
   poll_interval_sec: 10
 
@@ -156,7 +156,7 @@ emby:
   server_url: "http://127.0.0.1:8096"
   api_key: ""
   library_id: ""
-  media_path: "/media/library"
+  media_path: "/media/adult"
 
 schedule:
   enable_scheduler: false

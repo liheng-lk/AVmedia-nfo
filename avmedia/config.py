@@ -190,8 +190,8 @@ class ScraperConfig(BaseModel):
         description="TTD 生成的本地 STRM 中间库根目录（只存放 STRM，不作为 Emby 最终媒体库）",
     )
     final_media_dir: str = Field(
-        default="/media/library",
-        description="阶段三处理完成后发布到的最终媒体库目录（供 Emby 读取）",
+        default="/media/adult",
+        description="阶段三处理完成后发布到的最终媒体库目录（默认沿用旧版 /media/adult，兼容现有 Emby 库）",
     )
     organize_loose_strm: bool = Field(
         default=True,
@@ -284,7 +284,7 @@ class MdcxConfig(BaseModel):
     enabled: bool = False
     base_url: str = "http://127.0.0.1:3838"
     api_key: str = ""
-    media_root: str = "/media/library"
+    media_root: str = "/media/adult"
     timeout_sec: int = Field(default=21600, ge=60, le=86400)
     poll_interval_sec: int = Field(default=10, ge=2, le=120)
 
@@ -296,7 +296,7 @@ class EmbyConfig(BaseModel):
     server_url: str = Field(default="http://127.0.0.1:8096", description="Emby 服务地址")
     api_key: str = Field(default="", description="Emby API Key（在 Emby 后台 → 高级 → API 密钥 创建）")
     library_id: str = Field(default="", description="可选：仅刷新指定媒体库 ID（留空则触发全局扫描）")
-    media_path: str = Field(default="/media/library", description="Emby 容器对应最终媒体库根路径")
+    media_path: str = Field(default="/media/adult", description="Emby 容器对应最终媒体库根路径")
 
 
 class ScheduleConfig(BaseModel):

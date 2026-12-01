@@ -35,7 +35,11 @@ AVmedia-nfo 是一套面向个人媒体库的自动化解决方案，专为「�
 ## 最终输出目录结构
 
 ```text
-/media/adult/
+/media/strm/                 # TTD 写入的中间库，仅有 STRM
+├── 有番号/
+└── 无番号/
+
+/media/adult/                # 最终媒体库，供 Emby 读取
 ├── 有番号/
 │   ├── SSIS-123/
 │   │   ├── SSIS-123.strm
@@ -73,7 +77,7 @@ AVmedia-nfo 是一套面向个人媒体库的自动化解决方案，专为「�
 - `environment.AVMEDIA_WEB_PASSWORD`：首次登录前必须设置独立强密码。
 - `AVMEDIA_TTD_URL`、`AVMEDIA_TTD_USER`、`AVMEDIA_TTD_PASSWORD`：已有 TTD 的服务地址及登录凭据；也可在运行时配置中设置 OpenAPI token。
 - `AVMEDIA_EMBY_URL`、`AVMEDIA_EMBY_API_KEY`：已有 Emby 的连接信息（联动可选，需在配置中启用）。
-- `volumes`：将 /app/ttd_db 左侧改为已有 TTD 的 /app/db 对应宿主机实际目录，将 /media/adult 左侧改为已有 TTD 和 Emby 共享的宿主机媒体目录。不要误用新建空目录。
+- `volumes`：将 /app/ttd_db 左侧改为已有 TTD 的 /app/db 对应宿主机实际目录；/media/strm 左侧映射到 TTD 的 STRM 中间目录；/media/adult 左侧沿用现有 Emby 最终媒体库目录。两组目录必须分开。
 
 ```bash
 docker compose -f docker-compose.standalone.yml config --quiet
@@ -87,7 +91,7 @@ docker compose -f docker-compose.standalone.yml up -d
 
 下载 docker-compose.yml，直接编辑 environment。启动前必须设置 `AVMEDIA_WEB_PASSWORD` 和 `AVMEDIA_TTD_PASSWORD`，两者使用不同强密码。TTD 服务的账号密码通过 YAML 锚点自动复用 AVmedia-nfo 中的 TTD 配置，无需重复填写。密码默认留空是模板占位，不应直接启动未配置密码的完整部署。
 
-如需修改 volumes，三个服务应共享同一个宿主机媒体目录，AVmedia-nfo 和 TTD 的数据库挂载源也应一致。已有同名容器或端口冲突时请选独立版。
+如需修改 volumes，AVmedia 与 TTD 必须共享 STRM 中间目录；AVmedia、MDCz 与 Emby 必须共享最终媒体目录。两组媒体目录不能混用，AVmedia-nfo 和 TTD 的数据库挂载源也应一致。已有同名容器或端口冲突时请选独立版。
 
 ```bash
 docker compose config --quiet
@@ -103,7 +107,7 @@ docker compose up -d
 | TgtoDrive | http://NAS_IP:12366 |
 | Emby | http://NAS_IP:8096 |
 
-两种版本首次启动均可自动生成 config/config.yaml。首次整理前务必启用 organize.dry_run: true 并核对网盘路径。Emby 媒体库需自行添加 /media/adult，联动需设置 API Key、库 ID 并启用。请勿将填入真实密码的 Compose 文件提交到公开仓库；密码包含美元符号时按 Compose 规则使用双美元符号转义。
+两种版本首次启动均可自动生成 config/config.yaml。首次整理前务必启用 organize.dry_run: true 并核对网盘路径。Emby 媒体库需自行添加 /media/adult，联动需设置 API Key、库 ID 并启用。/media/adult 默认沿用旧版最终媒体路径，便于保留已有媒体库；/media/strm 是新建的 TTD 中间库。请勿将填入真实密码的 Compose 文件提交到公开仓库；密码包含美元符号时按 Compose 规则使用双美元符号转义。
 
 ---
 
@@ -179,9 +183,9 @@ pytest -v
 ### MDCz 接入
 
 - 可选启用 Compose 中的 `mdcz` profile：`docker compose --profile mdcz up -d mdcz`。
-- 首次打开 `http://NAS_IP:3838` 完成管理员初始化，在 MDCz 设置中创建媒体库，媒体库 Source Path 设置为 `/media/adult`，Placement 选择 **In place（原位）**，避免 MDCz 将 TTD 生成的 STRM 移出共享目录。
-- 在 MDCz Settings → Integrations 创建 Automation API Key。AVmedia 设置中填写 `http://127.0.0.1:3838`、API Key，以及 MDCz 容器内媒体根路径 `/media/adult`。
-- AVmedia、TTD、MDCz、Emby 必须映射同一个宿主机媒体目录。容器内部路径可以不同，但 AVmedia 的 `scraper.strm_library_dir`、TTD 的 `strm_output_dir`、MDCz 的 `media_root` 和 Emby 媒体库路径必须分别对应同一物理目录。
+- 首次打开 `http://NAS_IP:3838` 完成管理员初始化，在 MDCz 设置中创建媒体库，媒体库 Source Path 设置为 `/media/adult`，Placement 选择 **In place（原位）**，避免 MDCz 将最终媒体库中的 STRM 移出共享目录。
+- 在 MDCz Settings → Integrations 创建 Automation API Key。AVmedia 设置中填写 `http://127.0.0.1:3838`、API Key，以及 MDCz 容器内最终媒体根路径 `/media/adult`。
+- AVmedia 的 `scraper.strm_library_dir` 与 TTD 的 `container_strm_dir` 必须映射到同一宿主机中间目录（默认 /media/strm ↔ /app/strm）。AVmedia 的 `scraper.final_media_dir`、MDCz 的 `media_root` 与 Emby 的 `media_path` 必须映射到同一宿主机最终目录（默认 /media/adult）。两组目录必须独立。
 
 MDCz API 只处理「有番号」子目录。无番号分支使用 TTD STRM 中的光鸭播放 URL / file ID 获取源视频流，ffprobe 读取时长、分辨率、编码、音频信息，FFmpeg 提取代表帧并生成本地 NFO / poster。不会下载完整视频，也不会向光鸭上传 NFO 或海报。
 
@@ -198,10 +202,10 @@ V3 详细工作流说明：[docs/MEDIA_WORKFLOW_V3.md](docs/MEDIA_WORKFLOW_V3.md
 新工作流将本地目录分为两套，避免 TTD 增量同步与刮削流程互相移动文件：
 
 - AVmedia 的 scraper.strm_library_dir：TTD 写入的 STRM 中间库，例如 /media/strm。
-- AVmedia 的 scraper.final_media_dir：刮削后供 Emby 使用的最终媒体库，例如 /media/library。
+- AVmedia 的 scraper.final_media_dir：刮削后供 Emby 使用的最终媒体库，默认沿用旧版路径 /media/adult。
 - TTD 的 container_strm_dir：TTD 容器内的中间库挂载路径，例如 /app/strm。
-- MDCz 的 media_root：MDCz 容器内最终媒体库挂载路径，例如 /media/library。
-- Emby 的 media_path：Emby 容器内最终媒体库挂载路径，例如 /media/library。
+- MDCz 的 media_root：MDCz 容器内最终媒体库挂载路径，默认 /media/adult。
+- Emby 的 media_path：Emby 容器内最终媒体库挂载路径，默认 /media/adult。
 
 Docker Compose 必须将 AVmedia 与 TTD 的中间目录映射到同一个宿主机目录；AVmedia、MDCz、Emby 的最终媒体目录也必须映射到同一个宿主机目录。两组目录必须相互独立。
 

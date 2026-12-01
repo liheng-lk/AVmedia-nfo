@@ -25,7 +25,7 @@ services:
       - ./logs:/app/logs
       - ./tgtodrive/db:/app/ttd_db
       - ./media/strm:/media/strm # TTD STRM 中间库
-      - ./media/library:/media/library # 最终媒体库，与 MDCz / Emby 共用宿主机目录
+      - ./media/adult:/media/adult # 最终媒体库，与 MDCz / Emby 共用宿主机目录
     restart: unless-stopped
 
   tgtodrive:
@@ -51,7 +51,7 @@ services:
       GID: "1000"
     volumes:
       - ./emby/config:/config
-      - ./media/library:/media/library
+      - ./media/adult:/media/adult
     # Intel 核显硬件加速（可选）：
     # devices:
     #   - /dev/dri:/dev/dri
@@ -71,4 +71,4 @@ services:
       MDCZ_ADMIN_PASSWORD: "${MDCZ_ADMIN_PASSWORD:-}"
     volumes:
       - ./mdcz/data:/data
-      - ./media/library:/media/library
+      - ./media/adult:/media/adult
