@@ -1,6 +1,6 @@
 # AVmedia-nfo
 
-基于 Docker 的媒体工作流工作台：**光鸭扫描与番号分类 → 网盘整理 → TTD 生成 STRM → 有番号交给 MDCz / 无番号交给 FFmpeg → Emby 媒体库**。
+基于 Docker 的媒体工作流工作台：**光鸭扫描与元数据验证 → 网盘整理 → TTD STRM 中间库 → 发布到最终媒体库 → 有番号交给 MDCz / 无番号交给 FFmpeg → 完整性校验 → Emby**。
 
 ---
 
@@ -191,3 +191,20 @@ MDCz API 只处理「有番号」子目录。无番号分支使用 TTD STRM 中�
 
 
 V3 详细工作流说明：[docs/MEDIA_WORKFLOW_V3.md](docs/MEDIA_WORKFLOW_V3.md)。
+
+
+## 独立的 STRM 中间库与最终媒体库
+
+新工作流将本地目录分为两套，避免 TTD 增量同步与刮削流程互相移动文件：
+
+- AVmedia 的 scraper.strm_library_dir：TTD 写入的 STRM 中间库，例如 /media/strm。
+- AVmedia 的 scraper.final_media_dir：刮削后供 Emby 使用的最终媒体库，例如 /media/library。
+- TTD 的 container_strm_dir：TTD 容器内的中间库挂载路径，例如 /app/strm。
+- MDCz 的 media_root：MDCz 容器内最终媒体库挂载路径，例如 /media/library。
+- Emby 的 media_path：Emby 容器内最终媒体库挂载路径，例如 /media/library。
+
+Docker Compose 必须将 AVmedia 与 TTD 的中间目录映射到同一个宿主机目录；AVmedia、MDCz、Emby 的最终媒体目录也必须映射到同一个宿主机目录。两组目录必须相互独立。
+
+阶段一默认启用在线元数据验证：只有号码解析成功且数据源返回有效元数据才归入“有番号”；明确未命中则归入“无番号”；数据源网络异常、限流或服务错误时保留原文件并报告错误，不将未知状态误判为无番号。
+
+阶段三仅在 MDCz 与 FFmpeg 的输出文件完整性检查通过后提交 Emby 刷新请求。Emby 接受刷新请求不等于实际扫描已完成，最终入库状态需在 Emby 内确认。

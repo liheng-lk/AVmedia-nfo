@@ -10,7 +10,7 @@ services:
       AVMEDIA_CONFIG: "/app/config/config.yaml"
       AVMEDIA_WEB_USER: "admin"
       AVMEDIA_WEB_PASSWORD: "" # 必填：设置自己的管理密码
-      AVMEDIA_STRM_DIR: "/media/adult"
+      AVMEDIA_STRM_DIR: "/media/strm"
       AVMEDIA_TTD_URL: "http://127.0.0.1:12366"
       AVMEDIA_TTD_USER: "admin"
       AVMEDIA_TTD_PASSWORD: "" # 已有 TTD 的登录密码；也可在配置中填写 OpenAPI token
@@ -23,5 +23,6 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./tgtodrive/db:/app/ttd_db # 改为已有 TTD 的 /app/db 对应宿主机路径
-      - ./media/adult:/media/adult # 必须与 TTD / Emby 使用同一个宿主机目录 # 改为已有媒体库的宿主机路径
+      - ./media/strm:/media/strm # 改为已有 TTD STRM 中间目录的宿主机路径
+      - ./media/library:/media/library # 改为已有 Emby 最终媒体库的宿主机路径
     restart: unless-stopped
