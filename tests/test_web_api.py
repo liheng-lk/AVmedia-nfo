@@ -398,3 +398,33 @@ def test_load_config_migrates_legacy_single_media_path_without_changing_emby_roo
     assert cfg.emby.media_path == "/media/adult"
     persisted = load_config(path)
     assert persisted.scraper.strm_library_dir == "/media/strm"
+
+
+def test_resume_endpoint_blocks_unconfirmed_remote_task(tmp_path):
+    from fastapi.testclient import TestClient
+    from avmedia.utils.task_store import TaskRunStore
+
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "resume-test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "resume-state.db")
+    cfg.guangya.auth_file = str(tmp_path / "auth.json")
+    config_path = tmp_path / "config.yaml"
+    save_config(cfg, config_path)
+
+    store = TaskRunStore(cfg.schedule.state_db_path)
+    store.create("pending-run", "TTD 同步", "strm", task_type="ttd_sync", payload={"mode": "organized"})
+    store.plan_step("pending-run", "ttd_sync", "TTD 同步", inputs={"mode": "organized"})
+    store.start_step("pending-run", "ttd_sync")
+    store.finish_step(
+        "pending-run", "ttd_sync", "awaiting_confirmation",
+        result={"triggered": True, "confirmed": False, "task_id": "remote-1"},
+    )
+    store.finish("pending-run", "awaiting_confirmation")
+
+    client = TestClient(create_web_app(config_path))
+    response = client.post(
+        "/api/tasks/history/pending-run/resume",
+        headers={"X-Access-Token": "resume-test-token"},
+    )
+    assert response.status_code == 409
+    assert "尚未核验" in response.json()["detail"]
