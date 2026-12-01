@@ -1,5 +1,6 @@
 """Browser smoke test for the unified AVmedia Studio workflow UI."""
 from pathlib import Path
+import re
 import socket
 import threading
 import time
@@ -113,7 +114,7 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                     "local":{"exists":True,"path":"/media/strm","strm":1240,"nfo":0,"poster":0},
                     "final":{"exists":True,"path":"/media/library","strm":1240,"nfo":1183,"poster":1170},
                     "scheduler":{"pipeline":{"enabled":False}},"time":"12:00:00"}))
-                page.route("**/api/tasks/history*", lambda route: route.fulfill(json={"items":[
+                page.route(re.compile(r".*/api/tasks/history\?limit=50$"), lambda route: route.fulfill(json={"items":[
                     {"task_id":"old-run","task":"增量媒体工作流","workspace":"dashboard","status":"interrupted",
                      "task_type":"incremental","started_at":"2026-12-01T10:00:00"}
                 ]}))
