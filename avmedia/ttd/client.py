@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from time import sleep, time
+from time import monotonic, sleep
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
@@ -274,6 +274,7 @@ class TgtoDriveClient:
                     strm_dir=self.config.container_strm_dir,
                     wait=wait,
                     timeout_sec=timeout_sec,
+                    progress=emit,
                 )
                 results.append(res)
                 final = res.get('task_final') or {}
@@ -326,6 +327,7 @@ class TgtoDriveClient:
         strm_dir: Optional[str] = None,
         wait: bool = True,
         timeout_sec: int = 300,
+        progress=None,
     ) -> Dict[str, Any]:
         """Directly sync a Guangya `folder_id` into `<strm_dir>/<folder_name>` via `POST /api/manual-strm-sync/run`."""
         headers = self._auth_headers()
@@ -363,47 +365,74 @@ class TgtoDriveClient:
                 "response": data,
             }
             if wait and task_id:
-                out["task_final"] = self.wait_for_manual_task(task_id, timeout_sec=timeout_sec)
+                out["task_final"] = self.wait_for_manual_task(task_id, timeout_sec=timeout_sec, progress=progress)
             return out
         except Exception as exc:
             logger.error("调用 TgtoDrive /api/manual-strm-sync/run 异常: %s", exc)
             return {"triggered": False, "folder_id": str(folder_id), "error": str(exc)}
 
-    def wait_for_manual_task(self, task_id: str, *, timeout_sec: int = 300) -> Dict[str, Any]:
-        """Poll `GET /api/manual-strm-groups?provider=guangya` until `tasks[task_id]` completes."""
+    def wait_for_manual_task(
+        self, task_id: str, *, timeout_sec: int = 300, progress=None
+    ) -> Dict[str, Any]:
+        """Poll TTD task state with a monotonic deadline and bounded transient retries."""
+        emit = progress or (lambda *args, **kwargs: None)
         headers = self._auth_headers()
-        deadline = time() + timeout_sec
+        deadline = monotonic() + max(1, int(timeout_sec))
         last_progress = None
-        while time() < deadline:
+
+        while monotonic() < deadline:
             try:
                 resp = self._http.get(
                     f"{self.base_url}/api/manual-strm-groups",
                     params={"provider": "guangya"},
                     headers=headers,
+                    timeout=10.0,
                 )
-                data = resp.json() if resp.content else {}
-                tasks = data.get("tasks") if isinstance(data, dict) else {}
-                if isinstance(tasks, dict) and task_id in tasks:
-                    t_info = tasks[task_id]
-                    if isinstance(t_info, dict):
-                        status = str(t_info.get("status") or t_info.get("state") or "").lower()
-                        running = t_info.get("running")
-                        current = (status, running, t_info.get("progress"), t_info.get("processed"), t_info.get("total"))
+                if resp.status_code in {408, 429} or resp.status_code >= 500:
+                    logger.warning("TTD 任务状态暂时不可用 (HTTP %s)", resp.status_code)
+                else:
+                    resp.raise_for_status()
+                    data = resp.json() if resp.content else {}
+                    if not isinstance(data, dict):
+                        raise RuntimeError("TTD 任务状态响应格式异常")
+                    tasks = data.get("tasks") or {}
+                    if not isinstance(tasks, dict):
+                        raise RuntimeError("TTD tasks 字段格式异常")
+                    task = tasks.get(str(task_id))
+                    if isinstance(task, dict):
+                        status = str(task.get("status") or task.get("state") or "").lower()
+                        running = task.get("running")
+                        current = (
+                            status, running, task.get("progress"),
+                            task.get("processed"), task.get("total"),
+                        )
                         if current != last_progress:
-                            logger.info("[TTD] 任务 %s 状态=%s，进度=%s，已处理=%s，总数=%s", task_id, status or "未返回", current[2], current[3], current[4])
+                            logger.info(
+                                "[TTD] 任务 %s 状态=%s，进度=%s，已处理=%s，总数=%s",
+                                task_id, status or "未返回", current[2], current[3], current[4],
+                            )
+                            emit(
+                                "phase",
+                                phase="TTD STRM 生成",
+                                detail=f"任务 {task_id} · {status or '处理中'} · {current[3] or 0}/{current[4] or '?'}",
+                            )
                             last_progress = current
                         if running is False or status in {
-                            "completed",
-                            "success",
-                            "succeeded",
-                            "done",
-                            "finished",
-                            "failed",
-                            "error",
-                            "cancelled",
+                            "completed", "success", "succeeded", "done", "finished",
+                            "failed", "error", "cancelled", "canceled",
                         }:
-                            return t_info
-            except Exception as exc:
-                logger.debug("轮询 TgtoDrive 任务状态异常 (%s): %s", task_id, exc)
-            sleep(2.0)
-        return {"status": "timeout", "task_id": task_id}
+                            return task
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                if status_code not in {408, 429} and status_code < 500:
+                    raise RuntimeError(f"TTD 任务状态查询被拒绝：HTTP {status_code}") from exc
+                logger.warning("TTD 任务状态接口暂时异常：HTTP %s", status_code)
+            except (httpx.RequestError, ValueError) as exc:
+                logger.warning("TTD 任务状态轮询暂时失败：%s", type(exc).__name__)
+            except RuntimeError:
+                raise
+            remaining = deadline - monotonic()
+            if remaining > 0:
+                sleep(min(2.0, remaining))
+
+        return {"status": "timeout", "task_id": str(task_id)}
