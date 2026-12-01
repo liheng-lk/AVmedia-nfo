@@ -617,8 +617,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             updated = MediaLibraryConfig.model_validate(normalized)
             existing[index] = updated
             cfg.media_libraries = existing
+            if cfg.active_media_library_id == library_id:
+                apply_media_library_to_config(cfg, updated)
             save_config(cfg, cfg_file)
-            return {"updated": True, "item": updated.model_dump(mode="json")}
+            return {"updated": True, "item": updated.model_dump(mode="json"),
+                    "active": cfg.active_media_library_id == library_id}
         except HTTPException:
             raise
         except Exception as exc:
