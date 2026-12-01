@@ -203,7 +203,7 @@ class GuangyaCloudService:
                     "Guangya API 调用异常 (%s/%s): %s，%.1fs 后重试...",
                     attempt + 1,
                     attempts,
-                    exc,
+                    type(exc).__name__,
                     backoff,
                 )
                 sleep(backoff)
