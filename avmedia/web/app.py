@@ -1,5 +1,6 @@
 """FastAPI application for Guangya Auth, Config management, Pipeline execution, and Unknown review."""
 
+from contextvars import ContextVar
 from __future__ import annotations
 
 import logging
@@ -149,7 +150,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # 挂载单用户登录路由
     app.include_router(create_login_router(cfg_file))
 
-    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None], Callable[..., Any]], Any], *, task_type: str = "", payload: Any = None, resume_from: str = "") -> Dict[str, Any]:
+    resume_source_context = ContextVar("avmedia_resume_source", default="")
+
+    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None], Callable[..., Any]], Any], *, task_type: str = "", payload: Any = None) -> Dict[str, Any]:
+        resume_from = resume_source_context.get()
         if not task_lock.acquire(blocking=False):
             raise HTTPException(
                 status_code=409,
@@ -694,7 +698,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # Stage 1 / 2 / 3 Pipeline Runners
     # ------------------------------------------------------------------
     @app.post("/api/tasks/organize", dependencies=[Depends(verify_token)])
-    def trigger_organize(req: OrganizeTaskRequest, _resume_from: str = "") -> Dict[str, Any]:
+    def trigger_organize(req: OrganizeTaskRequest) -> Dict[str, Any]:
         def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
@@ -717,7 +721,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 )
 
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
-        return _run_background(label, _job, task_type="organize", payload=req.model_dump(), resume_from=_resume_from)
+        return _run_background(label, _job, task_type="organize", payload=req.model_dump())
 
     def _strm_inventory(cfg, root_dir: Optional[str | Path] = None):
         root = Path(root_dir or cfg.scraper.strm_library_dir)
@@ -927,7 +931,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return result
 
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
-    def trigger_ttd_sync(req: TtdSyncRequest, _resume_from: str = "") -> Dict[str, Any]:
+    def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
         mode = req.mode or ("configured" if req.full else "organized")
         return _run_background(
             "阶段二：TTD 生成 STRM",
@@ -936,7 +940,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 lambda: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback),
                 inputs={"mode": mode},
             ),
-            task_type="ttd_sync", payload=req.model_dump(), resume_from=_resume_from,
+            task_type="ttd_sync", payload=req.model_dump(),
         )
 
     def _notify_emby(cfg: AppConfig) -> bool:
@@ -944,7 +948,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             return pipe.notify_emby_refresh(force=True)
 
     @app.post("/api/tasks/emby-refresh", dependencies=[Depends(verify_token)])
-    def trigger_emby_refresh(_resume_from: str = "") -> Dict[str, Any]:
+    def trigger_emby_refresh() -> Dict[str, Any]:
         def job(progress_callback, run_step):
             cfg = get_cfg()
             progress_callback("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
@@ -958,10 +962,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             progress_callback("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
                           action="提交刷新请求", detail="Emby 已接受请求，实际扫描进度请在 Emby 查看" if ok else "Emby API 刷新失败，请查看日志")
             return {"triggered": ok, "confirmed": False, "message": "刷新请求已提交" if ok else "刷新请求失败"}
-        return _run_background("Emby 媒体库刷新", job, task_type="emby_refresh", payload={}, resume_from=_resume_from)
+        return _run_background("Emby 媒体库刷新", job, task_type="emby_refresh", payload={})
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
-    def trigger_scrape(req: ScrapeTaskRequest, _resume_from: str = "") -> Dict[str, Any]:
+    def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
         def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
@@ -976,7 +980,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         label = "阶段三：本地 STRM 刮削"
         return _run_background(label, _job, task_type="scrape", payload=req.model_dump(), resume_from=_resume_from)
 
-    def _trigger_output(mode: str, req: OutputTaskRequest, resume_from: str = "") -> Dict[str, Any]:
+    def _trigger_output(mode: str, req: OutputTaskRequest) -> Dict[str, Any]:
         def _job(progress_callback, run_step):
             cfg = get_cfg()
             cloud_ctx = None
@@ -1009,23 +1013,23 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     cloud_ctx.close()
         return _run_background(
             {"poster":"STRM 海报截图","nfo":"STRM NFO 生成","uncoded":"无番号网盘直链提取"}[mode],
-            _job, task_type=mode, payload=req.model_dump(), resume_from=resume_from,
+            _job, task_type=mode, payload=req.model_dump(),
         )
 
     @app.post("/api/tasks/posters", dependencies=[Depends(verify_token)])
-    def trigger_posters(req: OutputTaskRequest, _resume_from: str = "") -> Dict[str, Any]:
-        return _trigger_output("poster", req, _resume_from)
+    def trigger_posters(req: OutputTaskRequest) -> Dict[str, Any]:
+        return _trigger_output("poster", req)
 
     @app.post("/api/tasks/uncoded", dependencies=[Depends(verify_token)])
-    def trigger_uncoded(req: OutputTaskRequest, _resume_from: str = ""):
-        return _trigger_output("uncoded", req, _resume_from)
+    def trigger_uncoded(req: OutputTaskRequest):
+        return _trigger_output("uncoded", req)
 
     @app.post("/api/tasks/nfo", dependencies=[Depends(verify_token)])
-    def trigger_nfo(req: OutputTaskRequest, _resume_from: str = "") -> Dict[str, Any]:
-        return _trigger_output("nfo", req, _resume_from)
+    def trigger_nfo(req: OutputTaskRequest) -> Dict[str, Any]:
+        return _trigger_output("nfo", req)
 
     @app.post("/api/tasks/incremental", dependencies=[Depends(verify_token)])
-    def trigger_incremental_pipeline(_resume_from: str = "") -> Dict[str, Any]:
+    def trigger_incremental_pipeline() -> Dict[str, Any]:
         def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
@@ -1049,11 +1053,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             return out
         return _run_background(
             "增量媒体工作流（TTD → 最终媒体库 → MDCz / FFmpeg → Emby）",
-            _job, task_type="incremental", payload={}, resume_from=_resume_from,
+            _job, task_type="incremental", payload={},
         )
 
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
-    def trigger_full_pipeline(req: WorkflowRequest, _resume_from: str = "") -> Dict[str, Any]:
+    def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
         if not req.confirm_organize:
             raise HTTPException(status_code=400, detail="请先完成扫描预览并明确确认网盘整理")
         def _job(progress_callback, run_step):
@@ -1119,7 +1123,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             return out
         return _run_background(
             "全流程（网盘整理 → TTD 中间库 → 最终媒体库刮削 → Emby）",
-            _job, task_type="pipeline", payload=req.model_dump(), resume_from=_resume_from,
+            _job, task_type="pipeline", payload=req.model_dump(),
         )
 
     @app.post("/api/tasks/history/{task_id}/resume", dependencies=[Depends(verify_token)])
@@ -1133,26 +1137,29 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="存在尚未核验的外部任务，请先核验 TTD / MDCz 状态，禁止重复提交")
         payload = item.get("payload") or {}
         kind = item.get("task_type")
+        token = resume_source_context.set(task_id)
         try:
             if kind == "pipeline":
-                return trigger_full_pipeline(WorkflowRequest(**payload), _resume_from=task_id)
+                return trigger_full_pipeline(WorkflowRequest(**payload))
             if kind == "incremental":
-                return trigger_incremental_pipeline(_resume_from=task_id)
+                return trigger_incremental_pipeline()
             if kind == "organize":
-                return trigger_organize(OrganizeTaskRequest(**payload), _resume_from=task_id)
+                return trigger_organize(OrganizeTaskRequest(**payload))
             if kind == "ttd_sync":
-                return trigger_ttd_sync(TtdSyncRequest(**payload), _resume_from=task_id)
+                return trigger_ttd_sync(TtdSyncRequest(**payload))
             if kind == "emby_refresh":
-                return trigger_emby_refresh(_resume_from=task_id)
+                return trigger_emby_refresh()
             if kind == "scrape":
-                return trigger_scrape(ScrapeTaskRequest(**payload), _resume_from=task_id)
+                return trigger_scrape(ScrapeTaskRequest(**payload))
             if kind in {"poster", "nfo", "uncoded"}:
-                return _trigger_output(kind, OutputTaskRequest(**payload), resume_from=task_id)
+                return _trigger_output(kind, OutputTaskRequest(**payload))
             raise HTTPException(status_code=409, detail="该任务类型尚不支持断点恢复")
         except HTTPException:
             raise
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            resume_source_context.reset(token)
 
     # ------------------------------------------------------------------
     # Pending Unknowns Workbench ("待人工完善" 列表、海报预览、whos.tv 识图辅助、手动补番号)
