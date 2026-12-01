@@ -108,7 +108,7 @@ def legacy_media_library(cfg: Any) -> dict[str, Any]:
     }
 }
 
-    
+
 def apply_media_library_to_config(cfg: Any, library: Any) -> Any:
     """Apply a selected library to the legacy single-workflow runtime config."""
     data = validate_media_library(library)
