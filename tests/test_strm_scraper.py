@@ -397,9 +397,17 @@ def test_publish_strm_to_separate_final_media_root_and_keep_staging_immutable(tm
         assert first["created"] == 2 and first["errors"] == 0
         assert coded.exists() and uncoded.exists()  # staging is never moved
         final_uncoded = final / "无番号" / "SSIS-123 - 未匹配" / uncoded.name
-        parsed, manifest = pipe._detect_code_and_manifest(final_uncoded, "1960000000000000002")
+        parsed, manifest = pipe._detect_code_and_manifest(final_uncoded, "1960000000000000002", root_dir=final)
         assert not parsed.is_coded
         assert manifest and manifest["metadata_status"] == "not_found"
+        legacy_uncoded = final / "无番号" / "FC2-1234567 - 旧资源" / "FC2-1234567 - 旧资源.strm"
+        legacy_uncoded.parent.mkdir(parents=True)
+        legacy_uncoded.write_text("http://ttd.local/playgy/1960000000000000003", encoding="utf-8")
+        parsed_without_manifest, _ = pipe._detect_code_and_manifest(
+            legacy_uncoded, "1960000000000000003", root_dir=final)
+        assert not parsed_without_manifest.is_coded
+        legacy_uncoded.unlink()
+        legacy_uncoded.parent.rmdir()
         second = pipe.publish_strm_to_final()
         assert second["skipped"] == 2 and second["errors"] == 0
 
