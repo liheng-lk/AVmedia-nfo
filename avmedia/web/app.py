@@ -939,7 +939,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 )
                 if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
                     raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
-                out["stage_three"] = _run_stage_three(cfg, db, cloud)
+                out["stage_three"] = _run_stage_three(cfg, db, cloud, progress_callback)
             return out
         return _run_background("全流程（网盘整理 → TTD 中间库 → 最终媒体库刮削 → Emby）", _job)
 
