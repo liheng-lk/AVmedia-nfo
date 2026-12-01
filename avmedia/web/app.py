@@ -726,23 +726,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         def _job() -> Dict[str, Any]:
             cfg = get_cfg()
             db = get_db(cfg)
-            cloud_ctx: Optional[GuangyaCloudService] = None
-            try:
-                resolver = None
-                auth = GuangyaAuthenticator(cfg.guangya)
-                has_creds = auth.creds.is_configured
-                auth.close()
-                if has_creds and cfg.scraper.guangya_direct_url_fallback:
-                    cloud_ctx = GuangyaCloudService(cfg.guangya)
-                    resolver = cloud_ctx.get_download_url
-
-                with LocalStrmPipeline(cfg, db, guangya_url_resolver=resolver) as pipe:
-                    result = pipe.run(incremental=req.incremental, progress=progress.emit, scope=req.scope).to_dict()
-                    result["emby_refresh_failed"] = bool(cfg.emby.enabled and (result["coded_scraped"] + result["uncoded_processed"]) and not result["emby_refreshed"])
-                    return result
-            finally:
-                if cloud_ctx is not None:
-                    cloud_ctx.close()
+            with GuangyaCloudService(cfg.guangya) as cloud:
+                return _run_stage_three(cfg, db, cloud)
 
         label = "阶段三：本地 STRM 刮削"
         return _run_background(label, _job)
@@ -764,11 +749,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         except Exception:
                             logger.warning("光鸭直链兜底不可用，将尝试原 STRM 链接")
                 with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
-                    result = pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress.emit)
-                    if cfg.emby.enabled and result["success"]:
-                        result["emby_refreshed"] = pipe.notify_emby_refresh()
-                        result["emby_refresh_failed"] = not result["emby_refreshed"]
-                    return result
+                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress.emit,
+                                            root_dir=cfg.scraper.final_media_dir)
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
