@@ -261,12 +261,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         for key in ("organize", "ttd_sync", "scrape", "mdcz", "uncoded")
                     )
 
-                failed = has_errors(result)
-                pending = isinstance(result, dict) and (
-                    result.get("confirmed") is False
-                    or (result.get("ttd_sync") or {}).get("confirmed") is False
-                    or (result.get("mdcz") or {}).get("confirmed") is False
-                )
+                step_records = task_store.list_steps(task_id)
+                failed = has_errors(result) or any(step.get("status") == "failed" for step in step_records)
+                pending = (
+                    isinstance(result, dict) and (
+                        result.get("confirmed") is False
+                        or (result.get("ttd_sync") or {}).get("confirmed") is False
+                        or (result.get("mdcz") or {}).get("confirmed") is False
+                    )
+                ) or any(step.get("status") == "awaiting_confirmation" for step in step_records)
                 task_state["last_result"] = sanitize_task_data({
                     "task": task_name,
                     "task_id": task_id,
