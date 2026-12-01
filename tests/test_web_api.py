@@ -281,6 +281,8 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     assert detail.json()["status"] == "succeeded"
     assert detail.json()["events"]
     assert any(event["type"] == "phase" for event in detail.json()["events"])
+    assert detail.json()["steps"][0]["step_key"] == "output_nfo"
+    assert detail.json()["steps"][0]["status"] == "succeeded"
 
 
 def test_ttd_organized_sync_does_not_fallback_and_emby_refresh(tmp_path, monkeypatch):
