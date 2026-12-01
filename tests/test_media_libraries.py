@@ -40,6 +40,7 @@ def test_legacy_config_migrates_to_default_media_library(tmp_path):
     assert len(loaded.media_libraries) == 1
     library = loaded.media_libraries[0]
     assert library.id == "default"
+    assert loaded.active_media_library_id == "default"
     assert library.cloud_source_dirs == ["/incoming"]
     assert library.cloud_archive_dir == "/archive"
     assert library.strm_staging_dir == "/mnt/staging"
@@ -124,7 +125,11 @@ def test_media_library_api_crud_and_last_library_protection(tmp_path):
     assert listed.json()["items"][0]["id"] == "default"
     assert listed.json()["active_id"] == "default"
 
-    created = client.post("/api/media-libraries", headers=headers, json=_library())
+    created = client.post(
+        "/api/media-libraries",
+        headers=headers,
+        json=_library(ttd_container_dir="/app/ttd-strm", mdcz_media_root="/mnt/mdcz-movies", emby_media_path="/library/films"),
+    )
     assert created.status_code == 200
     assert created.json()["created"] is True
 
@@ -136,12 +141,15 @@ def test_media_library_api_crud_and_last_library_protection(tmp_path):
     assert activated.json()["active_id"] == "library-1"
     assert activated.json()["config"]["scraper"]["strm_library_dir"] == "/media/strm"
     assert activated.json()["config"]["organize"]["source_dirs"] == ["/待整理"]
+    assert activated.json()["config"]["tgtodrive"]["container_strm_dir"] == "/app/ttd-strm"
+    assert activated.json()["config"]["mdcz"]["media_root"] == "/mnt/mdcz-movies"
+    assert activated.json()["config"]["emby"]["media_path"] == "/library/films"
 
     reloaded = load_config(config_path)
     assert reloaded.active_media_library_id == "library-1"
     assert reloaded.scraper.final_media_dir == "/media/adult"
 
-    updated_payload = _library(name="更新后的媒体库", media_output_dir="/srv/updated-library")
+    updated_payload = _library(name="更新后的媒体库", media_output_dir="/srv/updated-library", ttd_container_dir="/app/ttd-strm", mdcz_media_root="/mnt/mdcz-movies", emby_media_path="/library/films")
     updated = client.put(
         "/api/media-libraries/library-1",
         headers=headers,
