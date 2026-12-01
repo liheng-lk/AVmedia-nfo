@@ -331,7 +331,7 @@ class TaskRunStore:
         self, task_id: str, step_key: str, status: str, *,
         result: Any = None, error: str = "",
     ) -> None:
-        if status not in {"succeeded", "failed", "skipped", "interrupted"}:
+        if status not in {"succeeded", "failed", "skipped", "interrupted", "awaiting_confirmation"}:
             raise ValueError(f"不支持的步骤终态: {status}")
         safe_result = json.dumps(
             _sanitize(result if result is not None else {}),
