@@ -202,3 +202,44 @@ def test_unconfirmed_step_is_held_for_reconciliation_not_replayed(tmp_path):
         assert False, "unconfirmed remote tasks must not be submitted twice"
     except ValueError:
         pass
+
+
+def test_resume_copies_checkpoints_and_preserves_successful_steps(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.create("old-run", "增量工作流", "dashboard", task_type="incremental", payload={})
+    store.plan_step("old-run", "ttd_sync", "TTD 同步", inputs={"mode": "organized"})
+    store.start_step("old-run", "ttd_sync")
+    store.finish_step("old-run", "ttd_sync", "succeeded", result={"confirmed": True})
+    store.plan_step("old-run", "stage_three", "媒体库刮削", inputs={"root": "/media"})
+    store.start_step("old-run", "stage_three")
+    store.finish_step("old-run", "stage_three", "failed", error="刮削服务超时")
+    store.finish("old-run", "failed", error="刮削服务超时")
+
+    old = store.get("old-run")
+    assert old["task_type"] == "incremental"
+    assert old["payload"] == {}
+
+    store.create("new-run", "恢复：增量工作流", "dashboard", task_type="incremental", payload={})
+    assert store.copy_resumable_steps("old-run", "new-run") == 2
+    copied = {step["step_key"]: step for step in store.get("new-run")["steps"]}
+    assert copied["ttd_sync"]["status"] == "succeeded"
+    assert copied["ttd_sync"]["result"]["confirmed"] is True
+    assert copied["stage_three"]["status"] == "failed"
+
+
+def test_resume_refuses_unconfirmed_external_submission(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.create("old-pending", "外部任务", "strm", task_type="ttd_sync")
+    store.plan_step("old-pending", "ttd_sync", "TTD 同步", inputs={"mode": "organized"})
+    store.start_step("old-pending", "ttd_sync")
+    store.finish_step(
+        "old-pending", "ttd_sync", "awaiting_confirmation",
+        result={"triggered": True, "confirmed": False, "task_id": "remote-1"},
+    )
+    store.finish("old-pending", "awaiting_confirmation")
+    store.create("new-pending", "恢复外部任务", "strm", task_type="ttd_sync")
+    try:
+        store.copy_resumable_steps("old-pending", "new-pending")
+        assert False, "external pending tasks must not be replayed"
+    except ValueError as exc:
+        assert "尚未核验" in str(exc)
