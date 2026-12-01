@@ -345,6 +345,7 @@ class AppConfig(BaseModel):
     """顶层完整应用配置."""
 
     media_libraries: List[MediaLibraryConfig] = Field(default_factory=list)
+    active_media_library_id: str = "default"
     ui_managed_settings: bool = False  # Once saved in WebUI, integration settings take precedence over Compose defaults.
     guangya: GuangyaConfig = Field(default_factory=GuangyaConfig)
     organize: CloudOrganizeConfig = Field(default_factory=CloudOrganizeConfig)
