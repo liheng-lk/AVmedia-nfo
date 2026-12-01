@@ -233,9 +233,10 @@ function applyMediaLibrary(id,clear=true){
  $("ttdContainerDir").value=lib.ttd_container_dir||"/app/strm";$("mdczRoot").value=lib.mdcz_media_root||"/media/adult";$("embyPath").value=lib.emby_media_path||"/media/adult";
  if(clear)clearPreview();mountInfo();
 }
-async function selectMediaLibrary(id){
+async function selectMediaLibrary(id,persistCurrent=true){
  if(taskBusy||requestBusy)return toast("任务运行中，暂不能切换媒体库");
  try{
+  if(persistCurrent&&activeLibraryId)await saveSettings(true);
   const result=await api("/api/media-libraries/"+encodeURIComponent(id)+"/activate",{method:"POST"});
   cfg=result.config;activeLibraryId=result.active_id;applyMediaLibrary(activeLibraryId);toast("已切换媒体库："+mediaLibraries.find(x=>x.id===id)?.name);
  }catch(e){$("activeLibrary").value=activeLibraryId;toast("切换媒体库失败："+e.message)}
@@ -257,12 +258,12 @@ async function saveMediaLibrary(){
  $("libSource").value=$("libStaging").value.trim();
  const payload={id:$("libId").value,name:$("libName").value.trim(),enabled:true,cloud_source_dirs:$("libCloudSources").value.split("\n").map(x=>x.trim()).filter(Boolean),cloud_archive_dir:$("libCloudArchive").value.trim(),strm_staging_dir:$("libStaging").value.trim(),strm_source_dir:$("libStaging").value.trim(),media_output_dir:$("libOutput").value.trim(),ttd_container_dir:$("libTtd").value.trim(),mdcz_media_root:$("libMdcz").value.trim(),emby_media_path:$("libEmby").value.trim()};
  try{const result=payload.id?await api("/api/media-libraries/"+encodeURIComponent(payload.id),{method:"PUT",body:JSON.stringify(payload)}):await api("/api/media-libraries",{method:"POST",body:JSON.stringify(payload)});
- selectedLibraryId=result.item.id;await loadMediaLibraries();editMediaLibrary(selectedLibraryId);await selectMediaLibrary(selectedLibraryId);$("mediaLibraryDialog").close();toast("媒体库已保存并启用");
+ selectedLibraryId=result.item.id;await loadMediaLibraries();editMediaLibrary(selectedLibraryId);await selectMediaLibrary(selectedLibraryId,false);$("mediaLibraryDialog").close();toast("媒体库已保存并启用");
  }catch(e){toast("保存媒体库失败："+e.message)}
 }
 async function deleteMediaLibrary(){
  if(!selectedLibraryId)return toast("请先选择媒体库");if(!confirm("确定删除媒体库配置？不会删除任何媒体文件。"))return;
- try{await api("/api/media-libraries/"+encodeURIComponent(selectedLibraryId),{method:"DELETE"});selectedLibraryId="";await loadMediaLibraries();if(mediaLibraries[0]){editMediaLibrary(mediaLibraries[0].id);await selectMediaLibrary(mediaLibraries[0].id)}else newMediaLibrary();toast("媒体库配置已删除")}catch(e){toast("删除失败："+e.message)}
+ try{await api("/api/media-libraries/"+encodeURIComponent(selectedLibraryId),{method:"DELETE"});selectedLibraryId="";await loadMediaLibraries();if(mediaLibraries[0]){editMediaLibrary(mediaLibraries[0].id);await selectMediaLibrary(mediaLibraries[0].id,false)}else newMediaLibrary();toast("媒体库配置已删除")}catch(e){toast("删除失败："+e.message)}
 }
 async function saveSettings(quiet=false){if(!cfg)throw Error("配置尚未加载");if(taskBusy)throw Error("任务运行中，暂不能修改配置");const p=JSON.parse(JSON.stringify(cfg));p.organize.source_dirs=$("sourceDirs").value.split("\n").map(x=>x.trim()).filter(Boolean);p.organize.target_root_dir=$("targetDir").value.trim();p.organize.coded_dir_template=$("codedTemplate").value.trim();p.organize.verify_metadata_on_organize=$("metadataVerify").value==="true";p.organize.min_video_size_mb=Number($("minSize").value||0);p.organize.enable_small_file_filter=$("smallFilter").value==="true";p.tgtodrive.base_url=$("ttdUrl").value.trim();p.tgtodrive.openapi_token=$("ttdToken").value.trim();p.tgtodrive.container_strm_dir=$("ttdContainerDir").value.trim();p.scraper.strm_library_dir=$("strmDir").value.trim();p.scraper.final_media_dir=$("finalMediaDir").value.trim();p.tgtodrive.strm_output_dir=p.scraper.strm_library_dir;p.mdcz.enabled=$("mdczEnabled").value==="true";p.mdcz.base_url=$("mdczUrl").value.trim();p.mdcz.api_key=$("mdczKey").value.trim();p.mdcz.media_root=$("mdczRoot").value.trim();p.schedule.enable_scheduler=$("schedulerEnabled").value==="true";p.schedule.auto_pipeline=$("autoPipeline").value==="true";p.schedule.pipeline_interval_min=Number($("pipelineInterval").value||30);p.emby.server_url=$("embyUrl").value.trim();p.emby.api_key=$("embyKey").value.trim();p.emby.library_id=$("embyLibrary").value.trim();p.emby.enabled=$("embyEnabled").value==="true";p.emby.media_path=$("embyPath").value.trim();syncActiveLibrary(p);const r=await api("/api/config",{method:"PUT",body:JSON.stringify(p)});cfg=r.config;mountInfo();if(!quiet){toast("配置已保存");refreshDashboard()}return true}
 async function saveFromDrawer(){try{await saveSettings()}catch(e){toast("保存失败："+e.message)}}
