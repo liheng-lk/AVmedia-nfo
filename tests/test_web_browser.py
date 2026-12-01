@@ -71,8 +71,11 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 # Simulated provider responses: exercise real UI interactions without moving cloud files.
                 preview_data = {"dry_run": True, "scanned_videos": 240, "organized_coded": 183,
                                 "organized_uncoded": 57, "errors": 0, "deleted_small": 0,
+                                "metadata_matched":183,"metadata_unmatched":57,"metadata_lookup_errors":0,
                                 "actions": [{"original_name":"sample-001.mp4","code":"DEMO-001","action":"organize_coded",
-                                             "target_rel_dir":"有番号/DEMO-001","new_name":"DEMO-001.mp4"}]}
+                                             "metadata_status":"matched","target_rel_dir":"有番号/DEMO-001","new_name":"DEMO-001.mp4"},
+                                            {"original_name":"SSIS-999 - sample.mp4","candidate_code":"SSIS-999","action":"organize_uncoded",
+                                             "metadata_status":"not_found","target_rel_dir":"无番号/SSIS-999 - sample","new_name":"SSIS-999 - sample.mp4"}]}
                 fixture = {"mode":"idle"}
                 def task_response(route):
                     mode = fixture["mode"]
@@ -87,7 +90,11 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                         p.update(phase="无番号 · FFmpeg",state="finished",total=57,processed=57,success=57)
                         result={"task":"全流程流水线","task_id":"run-1","ok":True,
                                 "data":{"organize":{**preview_data,"dry_run":False},"ttd_sync":{"triggered":True,"confirmed":True,"local_delta":240},
-                                        "mdcz":{"status":"completed","confirmed":True},"uncoded":{"success":57,"errors":0},"emby_refreshed":True}}
+                                        "stage_three":{"publish":{"total":240,"created":240,"updated":0,"skipped":0,"errors":0},
+                                                       "mdcz":{"status":"completed","confirmed":True,"verified_on_disk":True},
+                                                       "uncoded":{"success":57,"errors":0,"verified_on_disk":True},
+                                                       "final_inventory":{"strm":240,"complete":240,"missing_metadata":0},
+                                                       "emby_refresh":{"accepted":True,"scan_confirmed":False}}}}
                     route.fulfill(json={"busy":mode=="preview_running","task":{"last_result":result},
                                         "progress":p,"latest_workflow":result if mode=="run_done" else None})
                 page.route("**/api/tasks/progress",task_response)
@@ -101,12 +108,13 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 page.route("**/api/tasks/pipeline",submit_run)
                 page.route("**/api/dashboard",lambda route:route.fulfill(json={"cloud":{"ok":True,"nickname":"测试账号"},
                     "ttd":{"reachable":True},"mdcz":{"ok":True},"emby":{"authorized":True,"movies":1120},
-                    "local":{"exists":True,"path":"/media/adult","strm":1240,"nfo":1183,"poster":1170},
+                    "local":{"exists":True,"path":"/media/strm","strm":1240,"nfo":0,"poster":0},
+                    "final":{"exists":True,"path":"/media/library","strm":1240,"nfo":1183,"poster":1170},
                     "scheduler":{"pipeline":{"enabled":False}},"time":"12:00:00"}))
                 page.evaluate("refreshDashboard()")
                 page.locator("#sourceDirs").fill("/待整理/示例")
                 page.locator("#targetDir").fill("/整理完成")
-                page.locator("#strmDir").fill("/media/adult")
+                page.locator("#strmDir").fill("/media/strm")
                 page.get_by_role("button", name="扫描与预览").click()
                 playwright.expect(page.locator("#previewTag")).to_have_text("扫描中")
                 assert page.locator("#runBtn").is_disabled()
@@ -122,12 +130,14 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 page.locator("#detailDialog").get_by_role("button",name="关闭").click()
                 page.once("dialog", lambda dialog: dialog.accept())
                 page.locator("#runBtn").click()
-                playwright.expect(page.locator("#rStrm")).to_have_text("240 项",timeout=8000)
-                playwright.expect(page.locator("#rEmby")).to_have_text("已提交刷新")
-                playwright.expect(page.locator("#stage1")).to_have_text("已扫描 240")
-                playwright.expect(page.locator("#stage3")).to_have_text("已确认")
-                playwright.expect(page.locator("#stage5")).to_have_text("已提交请求")
-                playwright.expect(page.locator("#mdczStage")).to_have_text("已完成")
+                playwright.expect(page.locator("#rStrm")).to_have_text("已确认 · 240 项发布",timeout=8000)
+                playwright.expect(page.locator("#rEmby")).to_have_text("已提交刷新（扫描待确认）")
+                page.locator("#resultDetails").get_by_role("button",name="关闭").click()
+                playwright.expect(page.locator("#stage1")).to_have_text("已验证 183 个番号")
+                playwright.expect(page.locator("#stage3")).to_contain_text("已确认")
+                playwright.expect(page.locator("#stage5")).to_have_text("已提交 · 扫描待确认")
+                playwright.expect(page.locator("#mdczStage")).to_have_text("元数据已校验")
+                playwright.expect(page.locator("#ffmpegStage")).to_have_text("元数据已校验")
                 playwright.expect(page.locator("#toast")).to_be_hidden(timeout=5000)
                 playwright.expect(page.locator("#mCoded")).to_have_text("183")
                 page.screenshot(path=str(shots / "06-result-demo.png"), animations="disabled")
