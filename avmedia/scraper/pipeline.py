@@ -767,7 +767,7 @@ class LocalStrmPipeline:
                 category="custom",
             )
 
-        lib_root = Path(self.scfg.strm_library_dir)
+        lib_root = Path(self.scfg.final_media_dir)
         dest_dir = lib_root / self.scfg.coded_subdir / parsed.code
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_strm = dest_dir / f"{parsed.code}.strm"

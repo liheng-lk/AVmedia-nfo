@@ -414,7 +414,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         with TgtoDriveClient(cfg.tgtodrive) as ttd:
             ttd_info = ttd.check_health()
         local = _strm_inventory(cfg)
-        return {"mdcz": mdcz_info, "ttd": ttd_info, "emby": _emby_info(cfg), "cloud": cloud_info, "local": local,
+        final = _strm_inventory(cfg, cfg.scraper.final_media_dir)
+        return {"mdcz": mdcz_info, "ttd": ttd_info, "emby": _emby_info(cfg), "cloud": cloud_info,
+                "local": local, "final": final,
                 "scheduler": dict(scheduler_status), "time": time.strftime("%H:%M:%S")}
 
     @app.get("/api/auth/profile", dependencies=[Depends(verify_token)])
@@ -834,7 +836,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.get("/api/unknowns/poster", dependencies=[Depends(verify_token)])
     def serve_unknown_poster(path: str) -> FileResponse:
         cfg = get_cfg()
-        lib_root = Path(cfg.scraper.strm_library_dir).resolve()
+        lib_root = Path(cfg.scraper.final_media_dir).resolve()
         target = Path(path).resolve()
         try:
             target.relative_to(lib_root)
@@ -849,7 +851,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         if not req.code.strip():
             raise HTTPException(status_code=400, detail="请输入有效的番号")
         cfg = get_cfg()
-        lib_root = Path(cfg.scraper.strm_library_dir).resolve()
+        lib_root = Path(cfg.scraper.final_media_dir).resolve()
         src = Path(req.strm_path).resolve()
         try:
             src.relative_to(lib_root)
