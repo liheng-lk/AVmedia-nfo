@@ -241,8 +241,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     ),
                 )
                 logger.info("[任务] 结束：%s", task_name)
-            except Exception as exc:
-                logger.error("后台任务 [%s] 执行失败: %s", task_name, type(exc).__name__)
+            except BaseException as exc:
+                # Background threads must persist a terminal state even for
+                # SystemExit/KeyboardInterrupt; otherwise the DB slot stays stuck.
+                logger.error("后台任务 [%s] 异常终止: %s", task_name, type(exc).__name__)
                 safe_error = sanitize_task_text(exc)
                 task_state["last_result"] = {
                     "task": task_name,
@@ -260,13 +262,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     logger.exception("无法写入任务失败终态: %s", task_id)
                 emit_progress("finish", state="error", detail=safe_error)
             finally:
-                task_state["running"] = False
-                task_state["current_task"] = ""
-                workspace_history[workspace] = {
-                    "task": dict(task_state),
-                    "progress": progress.snapshot(),
-                }
-                task_lock.release()
+                try:
+                    task_state["running"] = False
+                    task_state["current_task"] = ""
+                    workspace_history[workspace] = {
+                        "task": dict(task_state),
+                        "progress": progress.snapshot(),
+                    }
+                finally:
+                    task_lock.release()
 
         worker = Thread(target=_worker, name=f"avmedia-task-{task_id}", daemon=True)
         try:
