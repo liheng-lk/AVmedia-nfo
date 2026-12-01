@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from avmedia.config import CloudOrganizeConfig
 from avmedia.database import StateDatabase
@@ -39,6 +39,9 @@ class OrganizeAction:
     new_name: str = ""
     target_rel_dir: str = ""
     detail: str = ""
+    candidate_code: str = ""
+    metadata_status: str = "not_applicable"
+    metadata_title: str = ""
 
 
 @dataclass
@@ -53,6 +56,9 @@ class OrganizeReport:
     skipped: int = 0
     errors: int = 0
     deleted_empty_dirs: int = 0
+    metadata_matched: int = 0
+    metadata_unmatched: int = 0
+    metadata_lookup_errors: int = 0
     top_dir_ids: Dict[str, str] = field(default_factory=dict)
     actions: List[OrganizeAction] = field(default_factory=list)
 
@@ -66,6 +72,9 @@ class OrganizeReport:
             "skipped": self.skipped,
             "errors": self.errors,
             "deleted_empty_dirs": self.deleted_empty_dirs,
+            "metadata_matched": self.metadata_matched,
+            "metadata_unmatched": self.metadata_unmatched,
+            "metadata_lookup_errors": self.metadata_lookup_errors,
             "top_dir_ids": dict(self.top_dir_ids),
             "actions": [a.__dict__ for a in self.actions[-200:]],
         }
@@ -84,10 +93,14 @@ class CloudOrganizer:
         config: CloudOrganizeConfig,
         cloud: GuangyaCloudService,
         db: StateDatabase,
+        *,
+        metadata_lookup: Optional[Callable[[str, str], tuple[Optional[Any], str]]] = None,
     ) -> None:
         self.config = config
         self.cloud = cloud
         self.db = db
+        self.metadata_lookup = metadata_lookup
+        self._metadata_cache: Dict[tuple[str, str], tuple[Optional[Any], str]] = {}
         self._video_exts = {
             ext.lower() if ext.startswith(".") else f".{ext.lower()}"
             for ext in config.video_extensions
@@ -120,6 +133,13 @@ class CloudOrganizer:
 
         if not self.config.enabled:
             logger.info("阶段一（网盘整理）已在配置中禁用，跳过执行。")
+            return report
+        if self.config.verify_metadata_on_organize and self.metadata_lookup is None:
+            report.errors += 1
+            report.metadata_lookup_errors += 1
+            message = "已启用番号元数据验证，但没有可用的元数据查询器；为防止误分类，停止网盘整理"
+            emit("result", status="error", action="元数据验证", detail=message)
+            logger.error(message)
             return report
 
         # Resolve target root dir ID (if organize_folders is enabled)
@@ -328,6 +348,43 @@ class CloudOrganizer:
                     custom_regexes=self.config.custom_code_regexes,
                 )
 
+        # 2b. A syntactically valid code is not enough: require an actual metadata hit.
+        candidate_code = parsed.code or ""
+        metadata_status = "not_applicable"
+        metadata_title = ""
+        classification_detail = ""
+        if candidate_code and self.config.verify_metadata_on_organize:
+            cache_key = (candidate_code, parsed.category)
+            if cache_key not in self._metadata_cache:
+                try:
+                    self._metadata_cache[cache_key] = self.metadata_lookup(candidate_code, parsed.category)  # type: ignore[misc]
+                except Exception as exc:
+                    self._metadata_cache[cache_key] = (None, "error")
+                    logger.warning("番号元数据查询异常 %s: %s", candidate_code, exc)
+            metadata, lookup_status = self._metadata_cache[cache_key]
+            if lookup_status == "error":
+                report.errors += 1
+                report.metadata_lookup_errors += 1
+                detail = f"番号 {candidate_code} 元数据查询异常，未移动原文件；请检查网络或刮削源后重试"
+                report.actions.append(OrganizeAction(
+                    action="error", file_id=entry.file_id, original_name=entry.name,
+                    size_mb=size_mb, candidate_code=candidate_code,
+                    metadata_status="error", detail=detail,
+                ))
+                logger.error("[元数据验证] %s：%s", entry.name, detail)
+                return
+            if lookup_status == "matched" and metadata is not None and getattr(metadata, "is_valid", False):
+                metadata_status = "matched"
+                metadata_title = str(getattr(metadata, "title", "") or "")
+                report.metadata_matched += 1
+            else:
+                metadata_status = "not_found"
+                report.metadata_unmatched += 1
+                classification_detail = f"番号候选 {candidate_code} 未匹配到有效元数据，按无番号归档"
+                parsed = replace(parsed, code=None, prefix="", number="", category="unknown")
+        elif candidate_code:
+            metadata_status = "unverified"
+
         # 3. Determine new filename and target relative directory
         if parsed.is_coded:
             assert parsed.code is not None
@@ -440,6 +497,9 @@ class CloudOrganizer:
                     code=parsed.code or "",
                     has_chinese_sub=parsed.has_chinese_sub,
                     size_bytes=entry.size,
+                    candidate_code=candidate_code,
+                    metadata_status=metadata_status,
+                    metadata_title=metadata_title,
                 )
 
             if parsed.is_coded:
@@ -456,6 +516,10 @@ class CloudOrganizer:
                     code=parsed.code or "",
                     new_name=new_name,
                     target_rel_dir=target_rel_dir if self.config.organize_folders else rel_dir,
+                    detail=classification_detail,
+                    candidate_code=candidate_code,
+                    metadata_status=metadata_status,
+                    metadata_title=metadata_title,
                 )
             )
         except Exception as exc:
@@ -469,5 +533,8 @@ class CloudOrganizer:
                     size_mb=size_mb,
                     code=parsed.code or "",
                     detail=str(exc),
+                    candidate_code=candidate_code,
+                    metadata_status=metadata_status,
+                    metadata_title=metadata_title,
                 )
             )
