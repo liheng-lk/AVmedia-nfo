@@ -28,6 +28,7 @@ from avmedia.ttd.client import TgtoDriveClient, extract_guangya_file_id, read_st
 from avmedia.ttd.validation import validate_strm_manifest
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
 from avmedia.utils.progress import TaskProgress
+from avmedia.utils.task_store import TaskRunStore
 from avmedia.web.auth import get_session_user
 from avmedia.web.login_routes import create_login_router
 
@@ -92,6 +93,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     next_due = {}
     scheduler_status = {}
     progress = TaskProgress()
+    task_store = TaskRunStore(load_config(cfg_file).schedule.state_db_path)
     workspace_history = {}
     qr_sessions: Dict[str, tuple[str, float]] = {}
     qr_lock = Lock()
@@ -161,6 +163,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         task_state["workspace"] = workspace
         task_state["last_result"] = None
         progress.reset()
+        task_store.create(task_id, task_name, workspace)
         progress.emit("phase", phase="准备任务", detail=task_name)
         logger.info("[任务] 开始：%s", task_name)
 
@@ -172,12 +175,14 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 failed = has_errors(res)
                 task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": not failed, "data": res}
                 pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False or (res.get("mdcz") or {}).get("confirmed") is False)
-                progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished",
+                task_store.finish(task_id, "failed" if failed else "awaiting_confirmation" if pending else "succeeded", result=task_state["last_result"])
+                progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished", 
                               detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.exception("后台任务 [%s] 执行失败", task_name)
                 task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": False, "error": str(exc)}
+                task_store.finish(task_id, "failed", result=task_state["last_result"], error=str(exc))
                 progress.emit("finish", state="error", detail=str(exc))
             finally:
                 task_state["running"] = False
@@ -368,6 +373,17 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         save_config(validated, cfg_file)
         logger.info("已通过 Web 控制台保存配置文件: %s", cfg_file)
         return {"saved": True, "config": validated.model_dump(mode="json")}
+
+    @app.get("/api/tasks/history", dependencies=[Depends(verify_token)])
+    def task_history(limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> Dict[str, Any]:
+        return {"items": task_store.list(limit=limit, offset=offset)}
+
+    @app.get("/api/tasks/history/{task_id}", dependencies=[Depends(verify_token)])
+    def task_history_detail(task_id: str) -> Dict[str, Any]:
+        item = task_store.get(task_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="任务记录不存在")
+        return item
 
     def _emby_info(cfg):
         info = {"reachable": False, "authorized": False, "movies": None, "mapping": None, "libraries": []}
