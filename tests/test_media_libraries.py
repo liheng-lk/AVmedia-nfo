@@ -48,6 +48,20 @@ def test_legacy_config_migrates_to_default_media_library(tmp_path):
     assert library.media_output_dir == "/mnt/library"
 
 
+def test_load_config_recovers_when_saved_active_library_id_is_missing(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    cfg = AppConfig(
+        media_libraries=[MediaLibraryConfig.model_validate(_library(id="only-library"))],
+        active_media_library_id="deleted-library",
+    )
+    save_config(cfg, config_path)
+
+    loaded = load_config(config_path)
+
+    assert loaded.active_media_library_id == "only-library"
+    assert load_config(config_path).active_media_library_id == "only-library"
+
+
 def test_valid_media_library_accepts_same_staging_and_source():
     result = validate_media_library(_library())
     assert result["strm_staging_dir"] == result["strm_source_dir"]
