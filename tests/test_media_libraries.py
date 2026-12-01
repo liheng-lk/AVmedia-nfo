@@ -141,7 +141,7 @@ def test_media_library_api_crud_and_last_library_protection(tmp_path):
     assert reloaded.active_media_library_id == "library-1"
     assert reloaded.scraper.final_media_dir == "/media/adult"
 
-    updated_payload = _library(name="更新后的媒体库")
+    updated_payload = _library(name="更新后的媒体库", media_output_dir="/srv/updated-library")
     updated = client.put(
         "/api/media-libraries/library-1",
         headers=headers,
@@ -149,6 +149,8 @@ def test_media_library_api_crud_and_last_library_protection(tmp_path):
     )
     assert updated.status_code == 200
     assert updated.json()["item"]["name"] == "更新后的媒体库"
+    assert updated.json()["active"] is True
+    assert load_config(config_path).scraper.final_media_dir == "/srv/updated-library"
 
     deleted = client.delete("/api/media-libraries/library-1", headers=headers)
     assert deleted.status_code == 200
