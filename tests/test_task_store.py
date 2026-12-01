@@ -1,4 +1,4 @@
-from avmedia.utils.task_store import TaskRunStore
+from avmedia.utils.task_store import TaskAlreadyRunning, TaskRunStore
 
 
 def test_task_history_persists_lifecycle_and_sanitizes_secrets(tmp_path):
@@ -37,6 +37,7 @@ def test_running_tasks_are_marked_interrupted_after_restart(tmp_path):
     first.create("task-running", "测试任务", "scrape")
 
     restarted = TaskRunStore(db)
+    assert restarted.mark_interrupted(force=True) == 1
     item = restarted.get("task-running")
     assert item is not None
     assert item["status"] == "interrupted"
@@ -87,3 +88,17 @@ def test_task_finish_rejects_unknown_or_already_finished_task(tmp_path):
         assert False, "invalid terminal status must be rejected"
     except ValueError:
         pass
+
+
+def test_task_slot_is_exclusive_across_store_instances(tmp_path):
+    db = tmp_path / "state.db"
+    first = TaskRunStore(db)
+    second = TaskRunStore(db)
+    first.create("task-owner", "正在运行的任务", "dashboard")
+    try:
+        second.create("task-contender", "重复任务", "dashboard")
+        assert False, "a second worker must not claim the active task slot"
+    except TaskAlreadyRunning:
+        pass
+    assert first.get("task-owner")["status"] == "running"
+    assert second.get("task-contender") is None
