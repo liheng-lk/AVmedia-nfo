@@ -286,6 +286,21 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def health() -> Dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/ready")
+    def readiness() -> Dict[str, Any]:
+        """Readiness probe: verify configuration and both local SQLite stores."""
+        try:
+            cfg = get_cfg()
+            get_db(cfg).stats()
+            task_store.list(limit=1)
+            return {"status": "ready", "checks": {"config": True, "state_database": True, "task_store": True}}
+        except Exception as exc:
+            logger.warning("服务未就绪: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={"status": "not_ready", "reason": "配置或本地数据库不可用"},
+            ) from exc
+
     @app.get("/api/status", dependencies=[Depends(verify_token)])
     def system_status() -> Dict[str, Any]:
         cfg = get_cfg()
