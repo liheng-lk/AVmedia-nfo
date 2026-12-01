@@ -259,6 +259,10 @@ def test_local_strm_pipeline_coded_and_uncoded_and_promote(
         assert (media_dir / "有番号" / "IPX-777" / "poster.jpg").exists()
         assert not uncoded_dir.exists()
         assert db.list_pending_unknowns() == []
+        promoted_manifest = db.lookup_manifest(file_id="1960000000000000099")
+        assert promoted_manifest is not None
+        assert promoted_manifest["code"] == "IPX-777"
+        assert promoted_manifest["metadata_status"] == "manual"
 
 
 def test_loose_uncoded_strm_keeps_filename_and_cloud_manifest(tmp_path: Path) -> None:
