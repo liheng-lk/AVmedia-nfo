@@ -241,7 +241,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 )
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
-                logger.exception("后台任务 [%s] 执行失败", task_name)
+                logger.error("后台任务 [%s] 执行失败: %s", task_name, type(exc).__name__)
                 task_state["last_result"] = {
                     "task": task_name,
                     "task_id": task_id,
