@@ -525,6 +525,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
+                if cfg.organize.verify_metadata_on_organize:
+                    with MetadataAggregator(cfg.scraper) as metadata:
+                        organizer = CloudOrganizer(cfg.organize, cloud, db, metadata_lookup=metadata.scrape_with_status)
+                        return organizer.run(dry_run=req.dry_run, progress=progress.emit).to_dict()
                 organizer = CloudOrganizer(cfg.organize, cloud, db)
                 return organizer.run(dry_run=req.dry_run, progress=progress.emit).to_dict()
 
