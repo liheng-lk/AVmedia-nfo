@@ -282,7 +282,7 @@ class LocalStrmPipeline:
         files = sorted(path for path in root.rglob("*.strm")
                        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root))
         if mode == "uncoded":
-            files = [path for path in files if not self._detect_code_and_manifest(path, extract_guangya_file_id(read_strm_url(path)))[0].is_coded]
+            files = [path for path in files if not self._detect_code_and_manifest(path, extract_guangya_file_id(read_strm_url(path)), root_dir=root)[0].is_coded]
         counts = {"total": len(files), "processed": 0, "success": 0, "skipped": 0, "errors": 0}
         items = []
         emit("total", total=len(files))
@@ -306,7 +306,7 @@ class LocalStrmPipeline:
                         url = read_strm_url(path)
                         fid = extract_guangya_file_id(url)
                         direct = ""
-                        _, manifest = self._detect_code_and_manifest(path, fid)
+                        _, manifest = self._detect_code_and_manifest(path, fid, root_dir=root)
                         title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
                         if fid and self.guangya_url_resolver:
                             try:
@@ -337,7 +337,7 @@ class LocalStrmPipeline:
                 else:
                     url = read_strm_url(path)
                     fid = extract_guangya_file_id(url)
-                    parsed, manifest = self._detect_code_and_manifest(path, fid)
+                    parsed, manifest = self._detect_code_and_manifest(path, fid, root_dir=root)
                     if mode == "poster":
                         if not url:
                             raise ValueError("STRM 播放地址为空")
@@ -379,7 +379,7 @@ class LocalStrmPipeline:
         return {**counts, "mode": mode, "overwrite": overwrite, "items": items[-200:]}
 
     def _detect_code_and_manifest(
-        self, strm_file: Path, file_id: str
+        self, strm_file: Path, file_id: str, *, root_dir: Optional[str | Path] = None
     ) -> tuple[ParsedMediaCode, Optional[Dict[str, object]]]:
         """Resolve AV code and Stage 1 manifest metadata from STRM filename, folder, or `file_id`."""
         manifest = self.db.lookup_manifest(
@@ -393,7 +393,17 @@ class LocalStrmPipeline:
         )
         # Stage 1 may have parsed a syntactically valid but unverified candidate.
         # Preserve that classification across the STRM hand-off using the file-id manifest.
-        force_uncoded = bool(manifest and manifest.get("metadata_status") == "not_found")
+        library_root = Path(root_dir or self.scfg.strm_library_dir).resolve()
+        try:
+            relative_parts = strm_file.resolve().relative_to(library_root).parts
+        except ValueError:
+            relative_parts = ()
+        # The top-level Stage 1 category is authoritative. A filename that happens
+        # to contain a code-like token inside 无番号 must not be reclassified.
+        force_uncoded = bool(
+            (relative_parts and relative_parts[0] == self.scfg.uncoded_subdir)
+            or (manifest and manifest.get("metadata_status") == "not_found")
+        )
         if force_uncoded:
             parsed = replace(parsed, code=None, prefix="", number="", category="unknown")
         if not force_uncoded and not parsed.is_coded:
@@ -527,7 +537,7 @@ class LocalStrmPipeline:
         try:
             strm_url = read_strm_url(strm_file)
             file_id = extract_guangya_file_id(strm_url)
-            parsed, manifest = self._detect_code_and_manifest(strm_file, file_id)
+            parsed, manifest = self._detect_code_and_manifest(strm_file, file_id, root_dir=self.scfg.final_media_dir)
 
             strm_file = self._ensure_standard_local_layout(
                 strm_file, lib_root, parsed, today_str, file_id
