@@ -584,12 +584,6 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         staging_root = Path(cfg.scraper.strm_library_dir).resolve()
         if staging_root == final_root or staging_root in final_root.parents or final_root in staging_root.parents:
             raise ValueError("STRM 中间库与最终媒体库不能相同或互相嵌套")
-        # MDCz and Emby run in separate containers. Their configured in-container
-        # paths must match the AVmedia final path used for publication.
-        if Path(cfg.mdcz.media_root).resolve() != final_root:
-            raise ValueError("MDCz 媒体库路径与最终媒体目录不一致；请将两容器映射到同一宿主机目录并使用一致的容器路径")
-        if Path(cfg.emby.media_path).resolve() != final_root:
-            raise ValueError("Emby 媒体库路径与最终媒体目录不一致；请检查 Compose volumes 和 Emby 媒体库路径")
         final_root.mkdir(parents=True, exist_ok=True)
         out: Dict[str, Any] = {}
         with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
@@ -600,6 +594,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             uncoded_before = _branch_inventory(final_root, cfg.scraper.uncoded_subdir)
 
             if coded_before["strm"]:
+                # MDCz is a separate container; require its visible path to be
+                # the same mounted final-library path before submitting a task.
+                if Path(cfg.mdcz.media_root).resolve() != final_root:
+                    raise ValueError("MDCz 媒体库路径与最终媒体目录不一致；请将两容器映射到同一宿主机目录并使用一致的容器路径")
                 if not cfg.mdcz.enabled:
                     raise RuntimeError("最终媒体库存在有番号 STRM，但 MDCz 未启用")
                 if coded_before["missing_metadata"]:
@@ -644,6 +642,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             if out["final_inventory"]["missing_metadata"]:
                 raise RuntimeError("最终媒体库元数据完整性检查未通过，禁止触发 Emby")
             if out["final_inventory"]["strm"] and cfg.emby.enabled:
+                if Path(cfg.emby.media_path).resolve() != final_root:
+                    raise ValueError("Emby 媒体库路径与最终媒体目录不一致；请检查 Compose volumes 和 Emby 媒体库路径")
                 emby_state = _emby_info(cfg)
                 if not emby_state.get("authorized") or emby_state.get("mapping") is not True:
                     raise RuntimeError("Emby 未授权或媒体库路径映射未确认；请检查 Emby 媒体库位置是否指向最终媒体目录")
