@@ -3,6 +3,29 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Dict
+import xml.etree.ElementTree as ET
+
+from PIL import Image
+
+
+def _valid_nfo(path: Path) -> bool:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size <= 0:
+        return False
+    try:
+        return ET.parse(path).getroot().tag == "movie"
+    except (ET.ParseError, OSError):
+        return False
+
+
+def _valid_poster(path: Path) -> bool:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size <= 0:
+        return False
+    try:
+        with Image.open(path) as image:
+            image.verify()
+        return True
+    except Exception:
+        return False
 
 
 def inspect_media_branch(root: Path, subdir: str) -> Dict[str, Any]:
@@ -31,11 +54,8 @@ def inspect_media_branch(root: Path, subdir: str) -> Dict[str, Any]:
         nfo = strm.with_suffix(".nfo")
         fallback_nfo = strm.parent / "movie.nfo"
         poster = strm.parent / "poster.jpg"
-        has_nfo = any(
-            item.is_file() and not item.is_symlink() and item.stat().st_size > 0
-            for item in (nfo, fallback_nfo)
-        )
-        has_poster = poster.is_file() and not poster.is_symlink() and poster.stat().st_size > 0
+        has_nfo = _valid_nfo(nfo) or _valid_nfo(fallback_nfo)
+        has_poster = _valid_poster(poster)
         absent = []
         if not has_nfo:
             absent.append("NFO")
