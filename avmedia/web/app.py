@@ -673,16 +673,16 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # ------------------------------------------------------------------
     @app.post("/api/tasks/organize", dependencies=[Depends(verify_token)])
     def trigger_organize(req: OrganizeTaskRequest) -> Dict[str, Any]:
-        def _job(progress_callback):
+        def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
                 if cfg.organize.verify_metadata_on_organize:
                     with MetadataAggregator(cfg.scraper) as metadata:
                         organizer = CloudOrganizer(cfg.organize, cloud, db, metadata_lookup=metadata.scrape_with_status)
-                        return organizer.run(dry_run=req.dry_run, progress=emit_progress).to_dict()
+                        return organizer.run(dry_run=req.dry_run, progress=progress_callback).to_dict()
                 organizer = CloudOrganizer(cfg.organize, cloud, db)
-                return organizer.run(dry_run=req.dry_run, progress=emit_progress).to_dict()
+                return organizer.run(dry_run=req.dry_run, progress=progress_callback).to_dict()
 
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
         return _run_background(label, _job)
@@ -734,7 +734,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         final_root.mkdir(parents=True, exist_ok=True)
         out: Dict[str, Any] = {}
         with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-            out["publish"] = pipe.publish_strm_to_final(progress=emit_progress)
+            out["publish"] = pipe.publish_strm_to_final(progress=progress_callback)
             if out["publish"]["errors"]:
                 raise RuntimeError(f"STRM 发布到最终媒体库失败 {out['publish']['errors']} 项，停止刮削")
             coded_before = _branch_inventory(final_root, cfg.scraper.coded_subdir)
@@ -751,7 +751,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     mdcz_path = str(Path(cfg.mdcz.media_root) / cfg.scraper.coded_subdir)
                     progress_callback("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
                     with MdcxClient(cfg.mdcz) as mdcz:
-                        out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=emit_progress)
+                        out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=progress_callback)
                     if out["mdcz"].get("status") not in {"completed", "duplicate"}:
                         raise RuntimeError("MDCz 未确认有番号刮削任务完成")
                     coded_after = _branch_inventory(final_root, cfg.scraper.coded_subdir)
@@ -768,7 +768,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
             if uncoded_before["strm"]:
                 progress_callback("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
-                out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=emit_progress,
+                out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress_callback,
                                                   root_dir=final_root)
                 if out["uncoded"]["errors"]:
                     raise RuntimeError(f"FFmpeg 无番号处理失败 {out['uncoded']['errors']} 项")
@@ -845,7 +845,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 raise RuntimeError(check.get("message") or "TTD API 验证失败")
             if check.get("guangya_logged_in") is False:
                 raise RuntimeError("TTD 尚未登录光鸭，无法生成 STRM")
-            result = ttd.trigger_strm_sync(folder_ids=folder_ids or None, wait=bool(folder_ids), progress=emit_progress)
+            result = ttd.trigger_strm_sync(folder_ids=folder_ids or None, wait=bool(folder_ids), progress=progress_callback)
         after = _strm_inventory(cfg)
         result["local_before"] = before
         result["local_after"] = after
@@ -873,11 +873,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
     def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
         mode = req.mode or ("configured" if req.full else "organized")
-        return _run_background("阶段二：TTD 生成 STRM", lambda progress_callback: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback))
+        return _run_background("阶段二：TTD 生成 STRM", lambda progress_callback, run_step: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback))
 
     @app.post("/api/tasks/emby-refresh", dependencies=[Depends(verify_token)])
     def trigger_emby_refresh() -> Dict[str, Any]:
-        def job(progress_callback):
+        def job(progress_callback, run_step):
             cfg = get_cfg()
             progress_callback("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
             progress_callback("total", total=1)
@@ -917,7 +917,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         except Exception:
                             logger.warning("光鸭直链兜底不可用，将尝试原 STRM 链接")
                 with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
-                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=emit_progress,
+                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress_callback,
                                             root_dir=cfg.scraper.final_media_dir)
             finally:
                 if cloud_ctx is not None:
@@ -964,10 +964,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         with MetadataAggregator(cfg.scraper) as metadata:
                             organizer = CloudOrganizer(cfg.organize, cloud, db,
                                                        metadata_lookup=metadata.scrape_with_status)
-                            org_rep = organizer.run(dry_run=False, progress=emit_progress)
+                            org_rep = organizer.run(dry_run=False, progress=progress_callback)
                     else:
                         org_rep = CloudOrganizer(cfg.organize, cloud, db).run(
-                            dry_run=False, progress=emit_progress)
+                            dry_run=False, progress=progress_callback)
                     out["organize"] = org_rep.to_dict()
                     if org_rep.dry_run:
                         progress_callback("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
