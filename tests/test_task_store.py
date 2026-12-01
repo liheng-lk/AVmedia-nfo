@@ -117,3 +117,68 @@ def test_task_history_retention_prunes_old_task_records(tmp_path):
     assert store.get("task-1") is not None
     assert store.get("task-2") is not None
     assert len(store.list(limit=10)) == 2
+
+
+def test_step_journal_persists_and_prevents_reexecuting_successful_steps(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.create("task-steps", "增量流程", "dashboard")
+
+    planned = store.plan_step(
+        "task-steps", "organize", "网盘整理",
+        inputs={"source_dir": "/cloud/source", "dry_run": False},
+    )
+    assert planned["status"] == "pending"
+
+    started = store.start_step("task-steps", "organize")
+    assert started["status"] == "running"
+    assert started["attempt"] == 1
+
+    store.finish_step(
+        "task-steps", "organize", "succeeded",
+        result={"moved": 12, "errors": 0},
+    )
+
+    reopened = TaskRunStore(tmp_path / "state.db")
+    item = reopened.get("task-steps")
+    assert item is not None
+    assert item["steps"][0]["status"] == "succeeded"
+    assert item["steps"][0]["result"]["moved"] == 12
+
+    try:
+        reopened.start_step("task-steps", "organize")
+        assert False, "a successful step must never be started again"
+    except ValueError:
+        pass
+
+
+def test_failed_step_can_retry_but_inputs_cannot_silently_change(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.create("task-retry", "重试流程", "dashboard")
+    store.plan_step("task-retry", "strm", "生成 STRM", inputs={"root": "/media/strm"})
+    store.start_step("task-retry", "strm")
+    store.finish_step("task-retry", "strm", "failed", error="临时网络异常")
+
+    retry = store.start_step("task-retry", "strm")
+    assert retry["attempt"] == 2
+    store.finish_step("task-retry", "strm", "succeeded", result={"created": 3})
+
+    try:
+        store.plan_step("task-retry", "strm", "生成 STRM", inputs={"root": "/other"})
+        assert False, "resume must reject changed inputs"
+    except ValueError:
+        pass
+
+
+def test_restart_marks_running_steps_interrupted(tmp_path):
+    db = tmp_path / "state.db"
+    store = TaskRunStore(db)
+    store.create("task-crash", "中断流程", "dashboard")
+    store.plan_step("task-crash", "scrape", "刮削", inputs={"root": "/media"})
+    store.start_step("task-crash", "scrape")
+
+    store.mark_interrupted(force=True)
+    reopened = TaskRunStore(db)
+    item = reopened.get("task-crash")
+    assert item is not None
+    assert item["status"] == "interrupted"
+    assert item["steps"][0]["status"] == "interrupted"
