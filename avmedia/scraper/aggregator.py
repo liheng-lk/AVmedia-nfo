@@ -71,6 +71,9 @@ class MetadataAggregator:
     def scrape_with_status(self, code: str, category: str = "standard") -> tuple[Optional[MovieMetadata], str]:
         """Return metadata and a certainty status: matched, not_found, or error."""
         ordered = list(self.providers)
+        if not ordered:
+            logger.error("番号 %s 元数据验证失败：没有启用任何刮削数据源", code)
+            return None, "error"
         if category == "fc2":
             ordered.sort(key=lambda p: 0 if p.name == "fc2" else (1 if p.name == "javdb" else 2))
         merged: Optional[MovieMetadata] = None

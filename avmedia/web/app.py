@@ -345,12 +345,14 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             target = validated.organize.target_root_dir.strip().rstrip("/")
             if target in source_dirs:
                 raise ValueError("源目录与整理目标不能相同")
-            intermediate = Path(validated.scraper.strm_library_dir).resolve()
-            final_root = Path(validated.scraper.final_media_dir).resolve()
-            if not validated.scraper.strm_library_dir or not intermediate.is_absolute():
+            intermediate_raw = Path(validated.scraper.strm_library_dir)
+            final_raw = Path(validated.scraper.final_media_dir)
+            if not intermediate_raw.is_absolute():
                 raise ValueError("STRM 中间目录必须为容器内绝对路径")
-            if not validated.scraper.final_media_dir or not final_root.is_absolute():
+            if not final_raw.is_absolute():
                 raise ValueError("最终媒体目录必须为容器内绝对路径")
+            intermediate = intermediate_raw.resolve()
+            final_root = final_raw.resolve()
             if intermediate == final_root or intermediate in final_root.parents or final_root in intermediate.parents:
                 raise ValueError("STRM 中间目录与最终媒体目录不能相同或互相嵌套")
             if not Path(validated.mdcz.media_root).is_absolute():
