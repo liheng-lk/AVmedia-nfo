@@ -14,6 +14,7 @@ def validate_strm_manifest(
     *,
     coded_dir: str = "有番号",
     uncoded_dir: str = "无番号",
+    expected_file_ids: set[str] | None = None,
 ) -> Dict[str, Any]:
     """Ensure every STRM maps one-to-one to a classified, metadata-verified cloud file."""
     root = Path(root).resolve()
@@ -56,5 +57,12 @@ def validate_strm_manifest(
         except Exception as exc:
             reason = str(exc)
             issues.append({"file": str(path), "file_id": file_id, "reason": reason})
+    if expected_file_ids is not None:
+        missing_ids = sorted(set(expected_file_ids) - set(seen))
+        for missing_id in missing_ids:
+            issues.append({"file": "", "file_id": missing_id,
+                           "reason": "网盘整理清单中的文件尚未生成对应 STRM"})
     return {"ok": not issues, "total": len(files), "valid": valid,
+            "expected": len(expected_file_ids) if expected_file_ids is not None else None,
+            "missing_expected": max(0, len(expected_file_ids or set()) - len(seen)),
             "errors": len(issues), "issues": issues[-200:]}

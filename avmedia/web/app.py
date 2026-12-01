@@ -659,7 +659,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                                        "skipped": True, "reason": "Emby 联动未启用或最终媒体库为空"}
         return out
 
-    def _sync_ttd(cfg, mode, cloud=None):
+    def _sync_ttd(cfg, mode, cloud=None, expected_file_ids=None):
         progress.emit("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
         before = _strm_inventory(cfg)
         if not Path(cfg.scraper.strm_library_dir).is_absolute() or not Path(cfg.tgtodrive.strm_output_dir).is_absolute():
@@ -714,6 +714,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             manifest_check = validate_strm_manifest(
                 cfg.scraper.strm_library_dir, get_db(cfg),
                 coded_dir=cfg.scraper.coded_subdir, uncoded_dir=cfg.scraper.uncoded_subdir,
+                expected_file_ids=set(expected_file_ids) if expected_file_ids is not None else None,
             )
             result["manifest_check"] = manifest_check
             if not manifest_check["ok"]:
@@ -827,7 +828,13 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         return out
                     if org_rep.errors:
                         raise RuntimeError(f"网盘整理有 {org_rep.errors} 项错误，暂停 TTD 和后续刮削")
-                out["ttd_sync"] = _sync_ttd(cfg, "organized", cloud)
+                expected_ids = {
+                    str(action.file_id) for action in org_rep.actions
+                    if action.action in {"organize_coded", "organize_uncoded"} and action.file_id
+                } if cfg.organize.enabled else None
+                out["ttd_sync"] = _sync_ttd(
+                    cfg, "organized", cloud, expected_file_ids=expected_ids
+                )
                 if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
                     raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
                 out["stage_three"] = _run_stage_three(cfg, db, cloud)

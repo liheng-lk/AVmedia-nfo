@@ -58,3 +58,17 @@ def test_ttd_manifest_does_not_accept_unverified_number_as_coded(tmp_path: Path)
 
     assert result["ok"] is False
     assert "应为 无番号" in result["issues"][0]["reason"]
+
+
+def test_ttd_manifest_rejects_strm_generation_that_omits_organized_cloud_files(tmp_path: Path):
+    root = tmp_path / "strm"
+    db = StateDatabase(tmp_path / "state.db")
+    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "40001")
+    _save(db, "40001", code="ABC-123", status="matched", folder="有番号")
+
+    result = validate_strm_manifest(root, db, expected_file_ids={"40001", "40002"})
+
+    assert result["ok"] is False
+    assert result["expected"] == 2
+    assert result["missing_expected"] == 1
+    assert "尚未生成" in result["issues"][-1]["reason"]
