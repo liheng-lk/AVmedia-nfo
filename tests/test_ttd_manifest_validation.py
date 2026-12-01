@@ -20,10 +20,10 @@ def _save(db, file_id: str, *, code: str, status: str, folder: str):
 def test_ttd_manifest_accepts_only_matching_coded_and_uncoded_files(tmp_path: Path):
     root = tmp_path / "strm"
     db = StateDatabase(tmp_path / "state.db")
-    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "10001")
-    _write_strm(root / "无番号" / "original" / "original.strm", "10002")
-    _save(db, "10001", code="ABC-123", status="matched", folder="有番号")
-    _save(db, "10002", code="", status="not_found", folder="无番号")
+    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "100001")
+    _write_strm(root / "无番号" / "original" / "original.strm", "100002")
+    _save(db, "100001", code="ABC-123", status="matched", folder="有番号")
+    _save(db, "100002", code="", status="not_found", folder="无番号")
 
     result = validate_strm_manifest(root, db)
 
@@ -35,10 +35,10 @@ def test_ttd_manifest_accepts_only_matching_coded_and_uncoded_files(tmp_path: Pa
 def test_ttd_manifest_rejects_unknown_duplicate_and_wrong_category(tmp_path: Path):
     root = tmp_path / "strm"
     db = StateDatabase(tmp_path / "state.db")
-    _write_strm(root / "有番号" / "ABC-123" / "one.strm", "20001")
-    _write_strm(root / "无番号" / "original" / "two.strm", "20001")
-    _write_strm(root / "有番号" / "MISSING" / "three.strm", "29999")
-    _save(db, "20001", code="ABC-123", status="matched", folder="有番号")
+    _write_strm(root / "有番号" / "ABC-123" / "one.strm", "200001")
+    _write_strm(root / "无番号" / "original" / "two.strm", "200001")
+    _write_strm(root / "有番号" / "MISSING" / "three.strm", "299999")
+    _save(db, "200001", code="ABC-123", status="matched", folder="有番号")
 
     result = validate_strm_manifest(root, db)
 
@@ -51,8 +51,8 @@ def test_ttd_manifest_rejects_unknown_duplicate_and_wrong_category(tmp_path: Pat
 def test_ttd_manifest_does_not_accept_unverified_number_as_coded(tmp_path: Path):
     root = tmp_path / "strm"
     db = StateDatabase(tmp_path / "state.db")
-    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "30001")
-    _save(db, "30001", code="ABC-123", status="unverified", folder="有番号")
+    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "300001")
+    _save(db, "300001", code="ABC-123", status="unverified", folder="有番号")
 
     result = validate_strm_manifest(root, db)
 
@@ -63,10 +63,10 @@ def test_ttd_manifest_does_not_accept_unverified_number_as_coded(tmp_path: Path)
 def test_ttd_manifest_rejects_strm_generation_that_omits_organized_cloud_files(tmp_path: Path):
     root = tmp_path / "strm"
     db = StateDatabase(tmp_path / "state.db")
-    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "40001")
-    _save(db, "40001", code="ABC-123", status="matched", folder="有番号")
+    _write_strm(root / "有番号" / "ABC-123" / "ABC-123.strm", "400001")
+    _save(db, "400001", code="ABC-123", status="matched", folder="有番号")
 
-    result = validate_strm_manifest(root, db, expected_file_ids={"40001", "40002"})
+    result = validate_strm_manifest(root, db, expected_file_ids={"400001", "400002"})
 
     assert result["ok"] is False
     assert result["expected"] == 2
