@@ -27,6 +27,7 @@ def validate_strm_manifest(
                    if path.is_file() and not path.is_symlink()
                    and path.resolve().is_relative_to(root))
     valid = 0
+    valid_ids: set[str] = set()
     for path in files:
         relative = path.relative_to(root)
         file_id = ""
@@ -40,6 +41,7 @@ def validate_strm_manifest(
                 raise ValueError("STRM 播放地址无效或无法解析光鸭 file_id")
             if file_id in seen:
                 raise ValueError(f"光鸭 file_id 重复，已对应 {seen[file_id]}")
+            seen[file_id] = str(path)
             manifest = db.lookup_manifest(file_id=file_id)
             if not manifest:
                 raise ValueError("找不到对应的网盘整理记录，无法确认来源文件")
@@ -52,17 +54,17 @@ def validate_strm_manifest(
                 )
             if status == "error":
                 raise ValueError("番号元数据查询失败，禁止进入后续处理")
-            seen[file_id] = str(path)
+            valid_ids.add(file_id)
             valid += 1
         except Exception as exc:
             reason = str(exc)
             issues.append({"file": str(path), "file_id": file_id, "reason": reason})
     if expected_file_ids is not None:
-        missing_ids = sorted(set(expected_file_ids) - set(seen))
+        missing_ids = sorted(set(expected_file_ids) - valid_ids)
         for missing_id in missing_ids:
             issues.append({"file": "", "file_id": missing_id,
                            "reason": "网盘整理清单中的文件尚未生成对应 STRM"})
     return {"ok": not issues, "total": len(files), "valid": valid,
             "expected": len(expected_file_ids) if expected_file_ids is not None else None,
-            "missing_expected": max(0, len(expected_file_ids or set()) - len(seen)),
+            "missing_expected": max(0, len(expected_file_ids or set()) - len(valid_ids)),
             "errors": len(issues), "issues": issues[-200:]}

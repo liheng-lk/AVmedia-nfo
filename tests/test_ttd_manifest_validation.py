@@ -43,7 +43,7 @@ def test_ttd_manifest_rejects_unknown_duplicate_and_wrong_category(tmp_path: Pat
     result = validate_strm_manifest(root, db)
 
     assert result["ok"] is False
-    assert result["errors"] == 2
+    assert result["errors"] == 3
     assert any("重复" in item["reason"] for item in result["issues"])
     assert any("找不到对应" in item["reason"] for item in result["issues"])
 
