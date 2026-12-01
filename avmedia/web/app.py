@@ -149,7 +149,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # 挂载单用户登录路由
     app.include_router(create_login_router(cfg_file))
 
-    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None], Callable[..., Any]], Any]) -> Dict[str, Any]:
+    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None], Callable[..., Any]], Any], *, task_type: str = "", payload: Any = None, resume_from: str = "") -> Dict[str, Any]:
         if not task_lock.acquire(blocking=False):
             raise HTTPException(
                 status_code=409,
@@ -165,7 +165,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             else "scrape"
         )
         try:
-            task_store.create(task_id, task_name, workspace)
+            task_store.create(task_id, task_name, workspace, task_type=task_type, payload=payload)
+            if resume_from:
+                task_store.copy_resumable_steps(resume_from, task_id)
         except TaskAlreadyRunning as exc:
             task_lock.release()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -703,7 +705,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 )
 
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
-        return _run_background(label, _job)
+        return _run_background(label, _job, task_type="organize", payload=req.model_dump())
 
     def _strm_inventory(cfg, root_dir: Optional[str | Path] = None):
         root = Path(root_dir or cfg.scraper.strm_library_dir)
@@ -922,6 +924,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 lambda: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback),
                 inputs={"mode": mode},
             ),
+            task_type="ttd_sync", payload=req.model_dump(),
         )
 
     def _notify_emby(cfg: AppConfig) -> bool:
@@ -943,7 +946,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             progress_callback("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
                           action="提交刷新请求", detail="Emby 已接受请求，实际扫描进度请在 Emby 查看" if ok else "Emby API 刷新失败，请查看日志")
             return {"triggered": ok, "confirmed": False, "message": "刷新请求已提交" if ok else "刷新请求失败"}
-        return _run_background("Emby 媒体库刷新", job)
+        return _run_background("Emby 媒体库刷新", job, task_type="emby_refresh", payload={})
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
     def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
@@ -959,7 +962,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 )
 
         label = "阶段三：本地 STRM 刮削"
-        return _run_background(label, _job)
+        return _run_background(label, _job, task_type="scrape", payload=req.model_dump())
 
     def _trigger_output(mode: str, req: OutputTaskRequest) -> Dict[str, Any]:
         def _job(progress_callback, run_step):
@@ -992,7 +995,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
-        return _run_background({"poster":"STRM 海报截图","nfo":"STRM NFO 生成","uncoded":"无番号网盘直链提取"}[mode], _job)
+        return _run_background(
+            {"poster":"STRM 海报截图","nfo":"STRM NFO 生成","uncoded":"无番号网盘直链提取"}[mode],
+            _job, task_type=mode, payload=req.model_dump(),
+        )
 
     @app.post("/api/tasks/posters", dependencies=[Depends(verify_token)])
     def trigger_posters(req: OutputTaskRequest) -> Dict[str, Any]:
@@ -1029,7 +1035,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                             "final_dir": cfg.scraper.final_media_dir},
                 )
             return out
-        return _run_background("增量媒体工作流（TTD → 最终媒体库 → MDCz / FFmpeg → Emby）", _job)
+        return _run_background(
+            "增量媒体工作流（TTD → 最终媒体库 → MDCz / FFmpeg → Emby）",
+            _job, task_type="incremental", payload={},
+        )
 
     @app.post("/api/tasks/pipeline", dependencies=[Depends(verify_token)])
     def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
@@ -1096,7 +1105,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                             "final_dir": cfg.scraper.final_media_dir},
                 )
             return out
-        return _run_background("全流程（网盘整理 → TTD 中间库 → 最终媒体库刮削 → Emby）", _job)
+        return _run_background(
+            "全流程（网盘整理 → TTD 中间库 → 最终媒体库刮削 → Emby）",
+            _job, task_type="pipeline", payload=req.model_dump(),
+        )
 
     # ------------------------------------------------------------------
     # Pending Unknowns Workbench ("待人工完善" 列表、海报预览、whos.tv 识图辅助、手动补番号)
