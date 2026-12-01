@@ -105,7 +105,7 @@ th{position:sticky;top:0;z-index:1}
 <div class="shell">
 <header class="top">
  <div class="brand"><div class="brandmark">A</div><div>AVmedia Studio<small>MEDIA WORKSPACE</small></div></div>
- <div class="topright"><div class="service" title="光鸭网盘"><i class="dot" id="gyDot"></i>光鸭</div><div class="service" title="TTD API"><i class="dot" id="ttdDot"></i>TTD</div><div class="service"><i class="dot" id="mdczDot"></i>MDCz</div><div class="service"><i class="dot" id="embyDot"></i>Emby</div><button class="btn ghost" onclick="openSettings()">设置</button><button class="btn subtle" onclick="location.href='/logout'">退出</button></div>
+ <div class="topright"><div class="service" title="光鸭网盘"><i class="dot" id="gyDot"></i>光鸭</div><div class="service" title="TTD API"><i class="dot" id="ttdDot"></i>TTD</div><div class="service"><i class="dot" id="mdczDot"></i>MDCz</div><div class="service"><i class="dot" id="embyDot"></i>Emby</div><button class="btn ghost" onclick="openMediaLibraries()">媒体库</button><button class="btn ghost" onclick="openSettings()">设置</button><button class="btn subtle" onclick="location.href='/logout'">退出</button></div>
 </header>
 <main>
 <div class="desktop-title"><div><div class="eyebrow">MEDIA OPERATIONS</div><h1>媒体整理工作台</h1></div><div class="desk-status"><span class="dot" id="deskDot"></span><span id="deskStatus">等待任务</span><span class="status-divider"></span><span id="scheduleStatus">自动监控未启用</span></div></div>
@@ -114,6 +114,7 @@ th{position:sticky;top:0;z-index:1}
   <div class="zone-title"><div class="zone-num">01</div><div><div class="eyebrow">INPUT</div><h2 id="inputHeading">输入口</h2></div><span class="zone-note">准备来源</span></div>
   <div class="zone-body">
    <div class="account-line"><div class="account-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 18a4 4 0 1 1 .7-7.9A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9Z"/></svg></div><div class="account-info"><b>光鸭网盘</b><small id="accountName">等待验证</small></div><button class="btn subtle smallbtn" onclick="openSettings(true)" id="loginBtn">登录</button></div>
+   <div class="input-group"><label for="activeLibrary">当前媒体库</label><div class="source-row"><select id="activeLibrary" onchange="applyMediaLibrary(this.value)" style="flex:1;min-width:0"><option value="">加载媒体库…</option></select><button class="btn ghost" onclick="openMediaLibraries()">管理</button></div></div>
    <div class="input-group"><label for="sourceDirs">源目录 <span>可添加多个</span></label><textarea id="sourceDirs" rows="3" placeholder="选择待整理的目录"></textarea><button class="btn ghost pick-btn" onclick="openPicker('source')">＋ 选择源目录</button></div>
    <div class="input-group"><label for="targetDir">归档目标</label><input id="targetDir" placeholder="请选择整理目录"><button class="btn ghost pick-btn" onclick="openPicker('target')">选择目标目录</button></div>
    <div class="input-group"><label for="strmDir">STRM 中间库（AVmedia）</label><input id="strmDir" placeholder="/media/strm"><button class="btn ghost pick-btn" onclick="openPicker('local')">浏览本地目录</button></div>
@@ -166,26 +167,95 @@ th{position:sticky;top:0;z-index:1}
  <div class="group"><h3>06 · 媒体目录映射</h3><p>AVmedia、TTD、MDCz、Emby 可使用不同容器内路径，但必须映射到正确的共享宿主机目录。此处核对各服务容器内路径。</p><div class="tiny" id="mountAdvice">请先填写各容器内路径。</div></div>
  <pre id="connectionResults" class="tiny" style="white-space:pre-wrap"></pre><div class="drawerfoot"><button class="btn subtle" onclick="testAll()">测试所有连接</button><button class="btn" onclick="saveFromDrawer()">保存设置</button></div>
 </div></div>
+<dialog class="dialog" id="mediaLibraryDialog" style="width:min(760px,calc(100% - 24px));max-height:90vh;overflow:auto">
+ <div class="sectionhead"><div><h2>媒体库管理</h2><p>每个媒体库独立保存云端来源、STRM 中间目录和最终媒体库目录。</p></div><button class="btn subtle" onclick="mediaLibraryDialog.close()">关闭</button></div>
+ <div id="libraryList" class="pickerlist"></div>
+ <div class="fields">
+  <div class="field"><label>媒体库名称</label><input id="libName" placeholder="例如：成人影视库"></div>
+  <div class="field"><label>媒体库 ID（新建时自动生成）</label><input id="libId" readonly></div>
+  <div class="field full"><label>光鸭来源目录（每行一个）</label><textarea id="libCloudSources" placeholder="/待整理"></textarea></div>
+  <div class="field full"><label>光鸭归档目录</label><input id="libCloudArchive" placeholder="/AV整理库"></div>
+  <div class="field"><label>STRM 中间目录（AVmedia）</label><input id="libStaging" placeholder="/media/strm"></div>
+  <div class="field"><label>STRM 整理来源目录（AVmedia）</label><input id="libSource" placeholder="/media/strm"></div>
+  <div class="field"><label>最终媒体库目录（AVmedia）</label><input id="libOutput" placeholder="/media/adult"></div>
+  <div class="field"><label>TTD 容器内 STRM 目录</label><input id="libTtd" placeholder="/app/strm"></div>
+  <div class="field"><label>MDCz 容器内媒体目录</label><input id="libMdcz" placeholder="/media/adult"></div>
+  <div class="field"><label>Emby 容器内媒体目录</label><input id="libEmby" placeholder="/media/adult"></div>
+ </div>
+ <div class="btn-group" style="justify-content:space-between;margin-top:16px"><div class="btn-group"><button class="btn ghost" onclick="newMediaLibrary()">新建媒体库</button><button class="btn danger" onclick="deleteMediaLibrary()">删除当前</button></div><div class="btn-group"><button class="btn" onclick="saveMediaLibrary()">保存媒体库</button></div></div>
+</dialog>
 <dialog class="dialog" id="picker"><div class="sectionhead"><div><h2>选择目录</h2><p id="pickPath">根目录</p></div><button class="btn subtle" onclick="picker.close()">关闭</button></div><div class="pickerlist" id="pickList"></div><div class="btn-group"><button class="btn ghost" onclick="pickBack()">上一级</button><button class="btn" onclick="pickChoose()">选择当前目录</button></div></dialog>
 <div id="toast"></div>
 <script>
 
 const $=id=>document.getElementById(id);
-let cfg=null,stack=[],pickMode="source",qrTimer=null,lastPreview=null,lastProgress=null,lastResult=null,logEntries=[],taskBusy=false,requestBusy=false,pollBusy=false,dashboardBusy=false,previewKey=null,previewRequested=false,previewTaskId=null,detailMode="";
+let cfg=null,mediaLibraries=[],activeLibraryId="default",selectedLibraryId="",stack=[],pickMode="source",qrTimer=null,lastPreview=null,lastProgress=null,lastResult=null,logEntries=[],taskBusy=false,requestBusy=false,pollBusy=false,dashboardBusy=false,previewKey=null,previewRequested=false,previewTaskId=null,detailMode="";
 const num=x=>x===null||x===undefined?"—":Number(x).toLocaleString("zh-CN");
 const stateText={idle:"待机",running:"处理中",finished:"已结束",partial:"部分失败",submitted:"等待确认",error:"失败",completed:"已完成",failed:"失败",duplicate:"已登记（未确认）",stopped:"已停止",interrupted:"已中断",queued:"排队中"};
 const set=(id,v)=>$(id).textContent=v??"—";
 async function api(path,options={}){const r=await fetch(path,{credentials:"same-origin",...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});if(r.status===401){location.href="/login";throw Error("登录状态已过期")}const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:data.message||("HTTP "+r.status));return data}
 let toastTimer;function toast(t){set("toast",t);$("toast").style.display="block";clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").style.display="none",3600)}
-function key(){return JSON.stringify([$("sourceDirs").value.trim(),$("targetDir").value.trim(),$("strmDir").value.trim(),$("codedTemplate").value,$("metadataVerify").value,$("minSize").value,$("smallFilter").value])}
+function key(){return JSON.stringify([activeLibraryId,$("sourceDirs").value.trim(),$("targetDir").value.trim(),$("strmDir").value.trim(),$("codedTemplate").value,$("metadataVerify").value,$("minSize").value,$("smallFilter").value])}
 function buttons(){const ready=!!cfg&&!taskBusy&&!requestBusy;$("previewBtn").disabled=!ready;$("runBtn").disabled=!ready||!lastPreview||previewKey!==key()||Number(lastPreview.errors||0)>0||Number(lastPreview.scanned_videos||0)===0;for(const id of ["sourceDirs","targetDir","strmDir"])$(id).disabled=taskBusy||requestBusy;document.querySelectorAll(".input-zone .pick-btn").forEach(x=>x.disabled=taskBusy||requestBusy)}
 function clearPreview(){previewRequested=false;previewTaskId=null;lastPreview=null;previewKey=null;for(const id of ["mTotal","mCoded","mUncoded","mError"])set(id,"—");set("previewTag","待扫描");set("previewHint","输入已变更，请重新扫描。");set("inputNotice","请先完成扫描预览，再开始处理。");buttons()}
 for(const id of ["sourceDirs","targetDir","strmDir","codedTemplate","metadataVerify","minSize","smallFilter"])$(id).addEventListener("input",clearPreview);
 function openSettings(account=false){$("settings").classList.add("open");if(account)$("accountSettings").scrollIntoView({block:"start"});}
 function closeSettings(){$("settings").classList.remove("open")}
-async function loadSettings(){try{cfg=await api("/api/config");$("sourceDirs").value=(cfg.organize.source_dirs||[]).join("\n");$("targetDir").value=cfg.organize.target_root_dir;$("codedTemplate").value=cfg.organize.coded_dir_template;$("metadataVerify").value=String(cfg.organize.verify_metadata_on_organize!==false);$("minSize").value=cfg.organize.min_video_size_mb;$("smallFilter").value=String(cfg.organize.enable_small_file_filter);$("ttdUrl").value=cfg.tgtodrive.base_url;$("ttdToken").value=cfg.tgtodrive.openapi_token;$("ttdContainerDir").value=cfg.tgtodrive.container_strm_dir;$("strmDir").value=cfg.scraper.strm_library_dir;$("finalMediaDir").value=cfg.scraper.final_media_dir||"/media/adult";$("mdczEnabled").value=String(cfg.mdcz.enabled);$("mdczUrl").value=cfg.mdcz.base_url;$("mdczKey").value=cfg.mdcz.api_key;$("mdczRoot").value=cfg.mdcz.media_root;$("schedulerEnabled").value=String(cfg.schedule.enable_scheduler);$("autoPipeline").value=String(cfg.schedule.auto_pipeline);$("pipelineInterval").value=cfg.schedule.pipeline_interval_min;$("embyUrl").value=cfg.emby.server_url;$("embyKey").value=cfg.emby.api_key;$("embyLibrary").value=cfg.emby.library_id||"";$("embyEnabled").value=String(cfg.emby.enabled);$("embyPath").value=cfg.emby.media_path;mountInfo();buttons();}catch(e){toast(e.message)}}
+async function loadSettings(){try{cfg=await api("/api/config");$("sourceDirs").value=(cfg.organize.source_dirs||[]).join("\n");$("targetDir").value=cfg.organize.target_root_dir;$("codedTemplate").value=cfg.organize.coded_dir_template;$("metadataVerify").value=String(cfg.organize.verify_metadata_on_organize!==false);$("minSize").value=cfg.organize.min_video_size_mb;$("smallFilter").value=String(cfg.organize.enable_small_file_filter);$("ttdUrl").value=cfg.tgtodrive.base_url;$("ttdToken").value=cfg.tgtodrive.openapi_token;$("ttdContainerDir").value=cfg.tgtodrive.container_strm_dir;$("strmDir").value=cfg.scraper.strm_library_dir;$("finalMediaDir").value=cfg.scraper.final_media_dir||"/media/adult";$("mdczEnabled").value=String(cfg.mdcz.enabled);$("mdczUrl").value=cfg.mdcz.base_url;$("mdczKey").value=cfg.mdcz.api_key;$("mdczRoot").value=cfg.mdcz.media_root;$("schedulerEnabled").value=String(cfg.schedule.enable_scheduler);$("autoPipeline").value=String(cfg.schedule.auto_pipeline);$("pipelineInterval").value=cfg.schedule.pipeline_interval_min;$("embyUrl").value=cfg.emby.server_url;$("embyKey").value=cfg.emby.api_key;$("embyLibrary").value=cfg.emby.library_id||"";$("embyEnabled").value=String(cfg.emby.enabled);$("embyPath").value=cfg.emby.media_path;await loadMediaLibraries();mountInfo();buttons();}catch(e){toast(e.message)}}
 function mountInfo(){set("mountAdvice","AVmedia 中间库: "+$("strmDir").value+" · TTD 容器: "+$("ttdContainerDir").value+" · AVmedia 最终库: "+$("finalMediaDir").value+" · MDCz 最终库: "+$("mdczRoot").value+" · Emby 最终库: "+$("embyPath").value)}
-async function saveSettings(quiet=false){if(!cfg)throw Error("配置尚未加载");if(taskBusy)throw Error("任务运行中，暂不能修改配置");const p=JSON.parse(JSON.stringify(cfg));p.organize.source_dirs=$("sourceDirs").value.split("\n").map(x=>x.trim()).filter(Boolean);p.organize.target_root_dir=$("targetDir").value.trim();p.organize.coded_dir_template=$("codedTemplate").value.trim();p.organize.verify_metadata_on_organize=$("metadataVerify").value==="true";p.organize.min_video_size_mb=Number($("minSize").value||0);p.organize.enable_small_file_filter=$("smallFilter").value==="true";p.tgtodrive.base_url=$("ttdUrl").value.trim();p.tgtodrive.openapi_token=$("ttdToken").value.trim();p.tgtodrive.container_strm_dir=$("ttdContainerDir").value.trim();p.scraper.strm_library_dir=$("strmDir").value.trim();p.scraper.final_media_dir=$("finalMediaDir").value.trim();p.tgtodrive.strm_output_dir=p.scraper.strm_library_dir;p.mdcz.enabled=$("mdczEnabled").value==="true";p.mdcz.base_url=$("mdczUrl").value.trim();p.mdcz.api_key=$("mdczKey").value.trim();p.mdcz.media_root=$("mdczRoot").value.trim();p.schedule.enable_scheduler=$("schedulerEnabled").value==="true";p.schedule.auto_pipeline=$("autoPipeline").value==="true";p.schedule.pipeline_interval_min=Number($("pipelineInterval").value||30);p.emby.server_url=$("embyUrl").value.trim();p.emby.api_key=$("embyKey").value.trim();p.emby.library_id=$("embyLibrary").value.trim();p.emby.enabled=$("embyEnabled").value==="true";p.emby.media_path=$("embyPath").value.trim();const r=await api("/api/config",{method:"PUT",body:JSON.stringify(p)});cfg=r.config;mountInfo();if(!quiet){toast("配置已保存");refreshDashboard()}return true}
+function syncActiveLibrary(p){
+ const lib=(p.media_libraries||[]).find(x=>x.id===activeLibraryId);
+ if(!lib)return;
+ lib.cloud_source_dirs=p.organize.source_dirs;
+ lib.cloud_archive_dir=p.organize.target_root_dir;
+ lib.strm_staging_dir=p.scraper.strm_library_dir;
+ lib.strm_source_dir=p.scraper.strm_library_dir;
+ lib.media_output_dir=p.scraper.final_media_dir;
+ lib.ttd_container_dir=p.tgtodrive.container_strm_dir;
+ lib.mdcz_media_root=p.mdcz.media_root;
+ lib.emby_media_path=p.emby.media_path;
+}
+async function loadMediaLibraries(){
+ const result=await api("/api/media-libraries");mediaLibraries=result.items||[];
+ if(!mediaLibraries.some(x=>x.id===activeLibraryId))activeLibraryId=mediaLibraries[0]?.id||"";
+ const select=$("activeLibrary");select.replaceChildren();
+ for(const lib of mediaLibraries){const option=document.createElement("option");option.value=lib.id;option.textContent=lib.name;select.append(option)}
+ select.value=activeLibraryId;
+ if(activeLibraryId)applyMediaLibrary(activeLibraryId,false);
+ renderMediaLibraryList();
+}
+function applyMediaLibrary(id,clear=true){
+ const lib=mediaLibraries.find(x=>x.id===id);if(!lib)return;
+ activeLibraryId=id;$("activeLibrary").value=id;
+ $("sourceDirs").value=(lib.cloud_source_dirs||[]).join("\\n");$("targetDir").value=lib.cloud_archive_dir||"";
+ $("strmDir").value=lib.strm_staging_dir||"/media/strm";$("finalMediaDir").value=lib.media_output_dir||"/media/adult";
+ $("ttdContainerDir").value=lib.ttd_container_dir||"/app/strm";$("mdczRoot").value=lib.mdcz_media_root||"/media/adult";$("embyPath").value=lib.emby_media_path||"/media/adult";
+ if(clear)clearPreview();mountInfo();
+}
+function renderMediaLibraryList(){
+ const box=$("libraryList");if(!box)return;box.replaceChildren();
+ for(const lib of mediaLibraries){const b=document.createElement("button");b.className="pickitem";b.textContent=(lib.id===selectedLibraryId?"✓ ":"")+lib.name+" · "+(lib.media_output_dir||"未配置输出目录");b.onclick=()=>editMediaLibrary(lib.id);box.append(b)}
+ if(!mediaLibraries.length){const p=document.createElement("p");p.className="empty";p.textContent="尚无媒体库，请新建一个。";box.append(p)}
+}
+function editMediaLibrary(id){
+ const lib=mediaLibraries.find(x=>x.id===id);if(!lib)return;selectedLibraryId=id;
+ $("libId").value=lib.id;$("libName").value=lib.name;$("libCloudSources").value=(lib.cloud_source_dirs||[]).join("\\n");$("libCloudArchive").value=lib.cloud_archive_dir||"";
+ $("libStaging").value=lib.strm_staging_dir||"";$("libSource").value=lib.strm_source_dir||"";$("libOutput").value=lib.media_output_dir||"";
+ $("libTtd").value=lib.ttd_container_dir||"";$("libMdcz").value=lib.mdcz_media_root||"";$("libEmby").value=lib.emby_media_path||"";renderMediaLibraryList();
+}
+function newMediaLibrary(){selectedLibraryId="";for(const id of ["libId","libName","libCloudSources","libCloudArchive","libStaging","libSource","libOutput","libTtd","libMdcz","libEmby"])$(id).value="";$("libStaging").value="/media/strm";$("libSource").value="/media/strm";$("libOutput").value="/media/adult";$("libTtd").value="/app/strm";$("libMdcz").value="/media/adult";$("libEmby").value="/media/adult";renderMediaLibraryList()}
+async function openMediaLibraries(){try{await loadMediaLibraries();if(selectedLibraryId)editMediaLibrary(selectedLibraryId);else if(mediaLibraries[0])editMediaLibrary(mediaLibraries[0].id);else newMediaLibrary();$("mediaLibraryDialog").showModal()}catch(e){toast("读取媒体库失败："+e.message)}}
+async function saveMediaLibrary(){
+ const payload={id:$("libId").value,name:$("libName").value.trim(),enabled:true,cloud_source_dirs:$("libCloudSources").value.split("\\n").map(x=>x.trim()).filter(Boolean),cloud_archive_dir:$("libCloudArchive").value.trim(),strm_staging_dir:$("libStaging").value.trim(),strm_source_dir:$("libSource").value.trim(),media_output_dir:$("libOutput").value.trim(),ttd_container_dir:$("libTtd").value.trim(),mdcz_media_root:$("libMdcz").value.trim(),emby_media_path:$("libEmby").value.trim()};
+ try{const result=payload.id?await api("/api/media-libraries/"+encodeURIComponent(payload.id),{method:"PUT",body:JSON.stringify(payload)}):await api("/api/media-libraries",{method:"POST",body:JSON.stringify(payload)});
+ selectedLibraryId=result.item.id;activeLibraryId=result.item.id;cfg=await api("/api/config");await loadMediaLibraries();editMediaLibrary(selectedLibraryId);applyMediaLibrary(activeLibraryId);toast("媒体库已保存");
+ }catch(e){toast("保存媒体库失败："+e.message)}
+}
+async function deleteMediaLibrary(){
+ if(!selectedLibraryId)return toast("请先选择媒体库");if(!confirm("确定删除媒体库配置？不会删除任何媒体文件。"))return;
+ try{await api("/api/media-libraries/"+encodeURIComponent(selectedLibraryId),{method:"DELETE"});selectedLibraryId="";await loadMediaLibraries();if(mediaLibraries[0]){editMediaLibrary(mediaLibraries[0].id);applyMediaLibrary(mediaLibraries[0].id)}else newMediaLibrary();toast("媒体库配置已删除")}catch(e){toast("删除失败："+e.message)}
+}
+async function saveSettings(quiet=false){if(!cfg)throw Error("配置尚未加载");if(taskBusy)throw Error("任务运行中，暂不能修改配置");const p=JSON.parse(JSON.stringify(cfg));p.organize.source_dirs=$("sourceDirs").value.split("\n").map(x=>x.trim()).filter(Boolean);p.organize.target_root_dir=$("targetDir").value.trim();p.organize.coded_dir_template=$("codedTemplate").value.trim();p.organize.verify_metadata_on_organize=$("metadataVerify").value==="true";p.organize.min_video_size_mb=Number($("minSize").value||0);p.organize.enable_small_file_filter=$("smallFilter").value==="true";p.tgtodrive.base_url=$("ttdUrl").value.trim();p.tgtodrive.openapi_token=$("ttdToken").value.trim();p.tgtodrive.container_strm_dir=$("ttdContainerDir").value.trim();p.scraper.strm_library_dir=$("strmDir").value.trim();p.scraper.final_media_dir=$("finalMediaDir").value.trim();p.tgtodrive.strm_output_dir=p.scraper.strm_library_dir;p.mdcz.enabled=$("mdczEnabled").value==="true";p.mdcz.base_url=$("mdczUrl").value.trim();p.mdcz.api_key=$("mdczKey").value.trim();p.mdcz.media_root=$("mdczRoot").value.trim();p.schedule.enable_scheduler=$("schedulerEnabled").value==="true";p.schedule.auto_pipeline=$("autoPipeline").value==="true";p.schedule.pipeline_interval_min=Number($("pipelineInterval").value||30);p.emby.server_url=$("embyUrl").value.trim();p.emby.api_key=$("embyKey").value.trim();p.emby.library_id=$("embyLibrary").value.trim();p.emby.enabled=$("embyEnabled").value==="true";p.emby.media_path=$("embyPath").value.trim();syncActiveLibrary(p);const r=await api("/api/config",{method:"PUT",body:JSON.stringify(p)});cfg=r.config;mountInfo();if(!quiet){toast("配置已保存");refreshDashboard()}return true}
 async function saveFromDrawer(){try{await saveSettings()}catch(e){toast("保存失败："+e.message)}}
 async function testAll(){try{await saveSettings(true);const results=[];for(const name of ["guangya","ttd","mdcz","emby","strm","final"]){try{const r=await api("/api/connections/test/"+name,{method:"POST",body:"{}"});results.push(name+"："+(r.ok?"通过":"失败")+" · "+r.message)}catch(e){results.push(name+"："+e.message)}}set("connectionResults",results.join("\n"));refreshDashboard()}catch(e){toast(e.message)}}
 async function startQR(){try{const r=await api("/api/auth/qrcode/start",{method:"POST",body:"{}"});$("qrArea").style.display="block";$("qrImage").src=r.qr_image_data_url;set("qrState","请使用光鸭 App 扫码");clearInterval(qrTimer);qrTimer=setInterval(async()=>{try{const p=await api("/api/auth/qrcode/poll",{method:"POST",body:JSON.stringify({device_code:r.device_code})});if(p.status==="authorized"||p.status==="success"){clearInterval(qrTimer);set("qrState","登录成功");clearPreview();refreshDashboard();toast("光鸭登录成功")}else if(p.status==="expired"){clearInterval(qrTimer);set("qrState","二维码已过期，请重新生成")}}catch(e){clearInterval(qrTimer);set("qrState",e.message)}},Math.max(2000,(r.interval||5)*1000))}catch(e){toast(e.message)}}
