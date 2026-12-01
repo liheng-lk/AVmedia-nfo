@@ -360,6 +360,20 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         cfg = AppConfig.model_validate(raw)
 
+    # Migrate the previous single-directory layout without moving existing Emby media.
+    # The old /media/adult remains the final library; TTD receives a new isolated staging mount.
+    legacy_strm = Path(cfg.scraper.strm_library_dir)
+    final_media = Path(cfg.scraper.final_media_dir)
+    migrated_legacy_layout = (
+        legacy_strm == Path("/media/adult")
+        and final_media == Path("/media/adult")
+    )
+    if migrated_legacy_layout:
+        cfg.scraper.strm_library_dir = "/media/strm"
+        cfg.tgtodrive.strm_output_dir = "/media/strm"
+        if path.exists():
+            save_config(cfg, path)
+
     # Allow convenient environment variable overrides in Docker
     if not cfg.ui_managed_settings:
         if os.environ.get("AVMEDIA_STRM_DIR"):

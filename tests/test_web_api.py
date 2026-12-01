@@ -359,3 +359,22 @@ def test_incremental_scheduler_defaults_off_and_respects_interval(tmp_path):
     save_config(cfg, cfg_path)
     disabled = app.state.scheduler_tick(1800)
     assert disabled["pipeline"]["enabled"] is False
+
+
+def test_load_config_migrates_legacy_single_media_path_without_changing_emby_root(tmp_path):
+    from avmedia.config import load_config
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "ui_managed_settings: true\\n"
+        "scraper:\\n  strm_library_dir: /media/adult\\n"
+        "tgtodrive:\\n  strm_output_dir: /media/adult\\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.scraper.strm_library_dir == "/media/strm"
+    assert cfg.tgtodrive.strm_output_dir == "/media/strm"
+    assert cfg.scraper.final_media_dir == "/media/adult"
+    assert cfg.mdcz.media_root == "/media/adult"
+    assert cfg.emby.media_path == "/media/adult"
+    persisted = load_config(path)
+    assert persisted.scraper.strm_library_dir == "/media/strm"
