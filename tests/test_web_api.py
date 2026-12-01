@@ -119,6 +119,7 @@ def test_ui_settings_override_compose_integration_defaults(tmp_path, monkeypatch
     monkeypatch.setenv("AVMEDIA_STRM_DIR", "/media/default")
     monkeypatch.setenv("AVMEDIA_EMBY_URL", "http://compose:8096")
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     path = tmp_path / "config.yaml"
     save_config(cfg, path)
@@ -144,6 +145,7 @@ def test_directory_browsers_are_authenticated_and_list_only_folders(tmp_path, mo
     from types import SimpleNamespace
     import avmedia.web.app as web
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     root = tmp_path / "media"
     root.mkdir()
@@ -182,6 +184,7 @@ def test_profile_nested_fields_and_emby_test(tmp_path, monkeypatch):
     import avmedia.web.app as web
     from avmedia.guangya.auth import GuangyaAuthenticator
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     cfg.guangya.auth_file = str(tmp_path / "auth.json")
     cfg.guangya.access_token = "fake"
@@ -225,6 +228,7 @@ def test_ttd_connection_checks_real_http_response_without_minting_token():
 def test_qr_poll_reuses_device_identity(tmp_path, monkeypatch):
     from avmedia.guangya.auth import GuangyaAuthenticator
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     cfg.guangya.auth_file = str(tmp_path / "auth.json")
     path = tmp_path / "config.yaml"
