@@ -419,8 +419,20 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
         cfg.schedule.web_password = os.environ["AVMEDIA_WEB_PASSWORD"]
 
     # Migrate legacy single-library settings without changing existing paths.
+    migrated_libraries = False
     if not cfg.media_libraries:
         cfg.media_libraries = [MediaLibraryConfig.model_validate(legacy_media_library(cfg))]
+        migrated_libraries = True
+
+    # Recover configs created before active-library persistence, or whose active
+    # library was removed by an older UI version.
+    if cfg.media_libraries and not any(
+        item.id == cfg.active_media_library_id for item in cfg.media_libraries
+    ):
+        cfg.active_media_library_id = cfg.media_libraries[0].id
+        migrated_libraries = True
+    if migrated_libraries and path.exists():
+        save_config(cfg, path)
     return cfg
 
 
