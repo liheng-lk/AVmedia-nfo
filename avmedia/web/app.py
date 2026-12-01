@@ -28,7 +28,7 @@ from avmedia.ttd.client import TgtoDriveClient, extract_guangya_file_id, read_st
 from avmedia.ttd.validation import validate_strm_manifest
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
 from avmedia.utils.progress import TaskProgress
-from avmedia.utils.task_store import TaskRunStore
+from avmedia.utils.task_store import TaskAlreadyRunning, TaskRunStore
 from avmedia.web.auth import get_session_user
 from avmedia.web.login_routes import create_login_router
 
@@ -166,6 +166,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         )
         try:
             task_store.create(task_id, task_name, workspace)
+        except TaskAlreadyRunning as exc:
+            task_lock.release()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             task_lock.release()
             logger.exception("无法创建持久化任务记录")
