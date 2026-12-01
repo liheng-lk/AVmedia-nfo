@@ -1,8 +1,4 @@
-"""Durable task history for the AVmedia web workflow.
-
-Only sanitized task summaries are persisted. Credentials, signed URLs and raw
-provider payloads must never be written to the task history database.
-"""
+"""Durable, sanitized task lifecycle and bounded event history."""
 from __future__ import annotations
 
 import json
@@ -12,35 +8,48 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, Iterator
 
-
-_SECRET_KEYS = re.compile(r"(token|password|secret|api.?key|authorization|cookie|url|uri)", re.I)
-_URL_VALUE = re.compile(r"https?://[^\s\"']+", re.I)
+_SECRET_KEYS = re.compile(
+    r"(token|password|secret|api.?key|authorization|cookie|signed.?url|download.?url|play.?url|uri)",
+    re.I,
+)
+_URL_VALUE = re.compile(r"https?://[^\s\"'<>]+", re.I)
+_BEARER_VALUE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_QUERY_SECRET = re.compile(
+    r"(?i)([?&](?:token|access_token|refresh_token|api_key|signature|sign|auth)=)[^&#\s]+"
+)
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
 
 
-def _sanitize(value: Any) -> Any:
+def _sanitize(value: Any, *, depth: int = 0) -> Any:
+    """Redact sensitive keys and credentials before anything reaches SQLite."""
+    if depth > 12:
+        return "[嵌套过深]"
     if isinstance(value, dict):
         return {
-            str(key): _sanitize(item)
+            str(key): _sanitize(item, depth=depth + 1)
             for key, item in value.items()
             if not _SECRET_KEYS.search(str(key))
         }
     if isinstance(value, (list, tuple)):
-        return [_sanitize(item) for item in value]
+        return [_sanitize(item, depth=depth + 1) for item in value[:5000]]
     if isinstance(value, str):
-        return _URL_VALUE.sub("[URL 已隐藏]", value)
+        text = _BEARER_VALUE.sub("Bearer [已隐藏]", value)
+        text = _QUERY_SECRET.sub(r"\1[已隐藏]", text)
+        return _URL_VALUE.sub("[URL 已隐藏]", text)[:4000]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return str(value)
+    return str(value)[:1000]
 
 
 class TaskRunStore:
-    """SQLite-backed task lifecycle and result index."""
+    """SQLite-backed task history with bounded, sanitized progress events."""
+
+    TERMINAL = {"succeeded", "failed", "awaiting_confirmation", "interrupted", "cancelled"}
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -50,7 +59,7 @@ class TaskRunStore:
         self.mark_interrupted()
 
     @contextmanager
-    def _connect(self):
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=30000")
@@ -66,6 +75,7 @@ class TaskRunStore:
     def _initialize(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS task_runs (
@@ -84,13 +94,30 @@ class TaskRunStore:
                 "CREATE INDEX IF NOT EXISTS idx_task_runs_started "
                 "ON task_runs(started_at DESC)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS task_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    FOREIGN KEY(task_id) REFERENCES task_runs(task_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_task_events_task "
+                "ON task_events(task_id, event_id)"
+            )
 
     def mark_interrupted(self) -> int:
-        """Mark tasks left running by a previous process as interrupted."""
+        """Mark unfinished records as interrupted when this service starts."""
         with self._lock, self._connect() as conn:
             cursor = conn.execute(
                 """
-                UPDATE task_runs SET status='interrupted', finished_at=?
+                UPDATE task_runs SET status='interrupted', finished_at=?,
+                    error=CASE WHEN error='' THEN '服务重启时任务仍处于运行状态' ELSE error END
                 WHERE status='running'
                 """,
                 (_now(),),
@@ -105,7 +132,36 @@ class TaskRunStore:
                     (task_id, task_name, workspace, status, started_at)
                 VALUES (?, ?, ?, 'running', ?)
                 """,
-                (str(task_id), str(task_name), str(workspace), _now()),
+                (str(task_id), str(task_name)[:200], str(workspace)[:80], _now()),
+            )
+
+    def append_event(self, task_id: str, event_type: str, payload: Any = None) -> None:
+        safe_payload = json.dumps(
+            _sanitize(payload or {}), ensure_ascii=False, separators=(",", ":")
+        )
+        with self._lock, self._connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM task_runs WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            if not exists:
+                return
+            conn.execute(
+                """
+                INSERT INTO task_events(task_id, created_at, event_type, payload_json)
+                VALUES (?, ?, ?, ?)
+                """,
+                (str(task_id), _now(), str(event_type)[:80], safe_payload),
+            )
+            # Keep the newest 2,000 events per task; old events cannot grow forever.
+            conn.execute(
+                """
+                DELETE FROM task_events
+                WHERE task_id=? AND event_id NOT IN (
+                    SELECT event_id FROM task_events
+                    WHERE task_id=? ORDER BY event_id DESC LIMIT 2000
+                )
+                """,
+                (str(task_id), str(task_id)),
             )
 
     def finish(
@@ -116,17 +172,25 @@ class TaskRunStore:
         result: Any = None,
         error: str = "",
     ) -> None:
-        safe_result = json.dumps(_sanitize(result or {}), ensure_ascii=False, separators=(",", ":"))
+        if status not in self.TERMINAL:
+            raise ValueError(f"不支持的任务终态: {status}")
+        safe_result = json.dumps(
+            _sanitize(result if result is not None else {}),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         safe_error = str(_sanitize(error))[:2000]
         with self._lock, self._connect() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE task_runs
                 SET status=?, finished_at=?, result_json=?, error=?
-                WHERE task_id=?
+                WHERE task_id=? AND status='running'
                 """,
-                (str(status), _now(), safe_result, safe_error, str(task_id)),
+                (status, _now(), safe_result, safe_error, str(task_id)),
             )
+            if cursor.rowcount != 1:
+                raise KeyError(f"任务不存在或已结束，拒绝重复完成: {task_id}")
 
     @staticmethod
     def _row(row: sqlite3.Row, *, include_result: bool = False) -> dict[str, Any]:
@@ -165,4 +229,26 @@ class TaskRunStore:
             row = conn.execute(
                 "SELECT * FROM task_runs WHERE task_id=?", (str(task_id),)
             ).fetchone()
-            return self._row(row, include_result=True) if row else None
+            if row is None:
+                return None
+            item = self._row(row, include_result=True)
+            events = conn.execute(
+                """
+                SELECT event_id, created_at, event_type, payload_json
+                FROM task_events WHERE task_id=? ORDER BY event_id DESC LIMIT 2000
+                """,
+                (str(task_id),),
+            ).fetchall()
+            item["events"] = []
+            for event in reversed(events):
+                try:
+                    payload = json.loads(event["payload_json"])
+                except (TypeError, ValueError):
+                    payload = {}
+                item["events"].append({
+                    "id": event["event_id"],
+                    "time": event["created_at"],
+                    "type": event["event_type"],
+                    "data": payload,
+                })
+            return item
