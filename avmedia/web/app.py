@@ -537,6 +537,18 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 raise ValueError("MDCz 媒体根目录必须为容器内绝对路径")
             if not Path(validated.emby.media_path).is_absolute():
                 raise ValueError("Emby 媒体路径必须为容器内绝对路径")
+            library_ids = set()
+            library_names = set()
+            for library in validated.media_libraries:
+                normalized_library = validate_media_library(library)
+                library_id = normalized_library["id"]
+                library_name = normalized_library["name"].casefold()
+                if library_id in library_ids:
+                    raise ValueError("媒体库 ID 不能重复")
+                if library_name in library_names:
+                    raise ValueError("媒体库名称不能重复")
+                library_ids.add(library_id)
+                library_names.add(library_name)
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
         # AVmedia's staging path and TTD's local view refer to the same host directory.
