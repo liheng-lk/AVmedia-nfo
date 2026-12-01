@@ -149,7 +149,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # 挂载单用户登录路由
     app.include_router(create_login_router(cfg_file))
 
-    def _run_background(task_name: str, job_fn: Callable[[], Any]) -> Dict[str, Any]:
+    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None]], Any]) -> Dict[str, Any]:
         if not task_lock.acquire(blocking=False):
             raise HTTPException(
                 status_code=409,
@@ -192,7 +192,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
         def _worker() -> None:
             try:
-                result = job_fn()
+                result = job_fn(emit_progress)
 
                 def has_errors(value: Any) -> bool:
                     if not isinstance(value, dict):
@@ -628,7 +628,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # ------------------------------------------------------------------
     @app.post("/api/tasks/organize", dependencies=[Depends(verify_token)])
     def trigger_organize(req: OrganizeTaskRequest) -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
+        def _job(progress_callback):
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
@@ -678,7 +678,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def _branch_inventory(root: Path, subdir: str) -> Dict[str, Any]:
         return inspect_media_branch(root, subdir)
 
-    def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService) -> Dict[str, Any]:
+    def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService, progress_callback: Callable[..., None]) -> Dict[str, Any]:
         """Publish staged STRM, finish MDCz/FFmpeg metadata, then notify Emby."""
         if not cfg.scraper.enabled:
             return {"skipped": True, "reason": "阶段三已禁用"}
@@ -704,7 +704,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     raise RuntimeError("最终媒体库存在有番号 STRM，但 MDCz 未启用")
                 if coded_before["missing_metadata"]:
                     mdcz_path = str(Path(cfg.mdcz.media_root) / cfg.scraper.coded_subdir)
-                    emit_progress("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
+                    progress_callback("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
                     with MdcxClient(cfg.mdcz) as mdcz:
                         out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=emit_progress)
                     if out["mdcz"].get("status") not in {"completed", "duplicate"}:
@@ -722,7 +722,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 out["mdcz"] = {"skipped": True, "reason": "没有有番号 STRM"}
 
             if uncoded_before["strm"]:
-                emit_progress("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
+                progress_callback("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
                 out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=emit_progress,
                                                   root_dir=final_root)
                 if out["uncoded"]["errors"]:
@@ -749,7 +749,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 emby_state = _emby_info(cfg)
                 if not emby_state.get("authorized") or emby_state.get("mapping") is not True:
                     raise RuntimeError("Emby 未授权或媒体库路径映射未确认；请检查 Emby 媒体库位置是否指向最终媒体目录")
-                emit_progress("phase", phase="Emby 媒体库刷新", detail="元数据完整性与容器路径映射检查通过，提交刷新请求")
+                progress_callback("phase", phase="Emby 媒体库刷新", detail="元数据完整性与容器路径映射检查通过，提交刷新请求")
                 accepted = pipe.notify_emby_refresh(force=True)
                 out["emby_refresh"] = {"accepted": accepted, "scan_confirmed": False,
                                        "message": "Emby 已接受刷新请求，实际扫描完成状态需在 Emby 中确认" if accepted else "Emby 未接受刷新请求"}
@@ -760,8 +760,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                                        "skipped": True, "reason": "Emby 联动未启用或最终媒体库为空"}
         return out
 
-    def _sync_ttd(cfg, mode, cloud=None, expected_file_ids=None):
-        emit_progress("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
+    def _sync_ttd(cfg, mode, cloud=None, expected_file_ids=None, progress_callback=None):
+        progress_callback("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
         before = _strm_inventory(cfg)
         if not Path(cfg.scraper.strm_library_dir).is_absolute() or not Path(cfg.tgtodrive.strm_output_dir).is_absolute():
             raise ValueError("AVmedia 与 TTD 的 STRM 中间目录必须配置为绝对路径")
@@ -822,31 +822,31 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 result["triggered"] = False
                 result["message"] = f"STRM 来源核对失败 {manifest_check['errors']} 项，已阻止进入刮削阶段"
         if not result.get("triggered") or not result.get("confirmed"):
-            emit_progress("message", detail=result.get("message") or "TTD 未确认 STRM 生成完成")
+            progress_callback("message", detail=result.get("message") or "TTD 未确认 STRM 生成完成")
         return result
 
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
     def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
         mode = req.mode or ("configured" if req.full else "organized")
-        return _run_background("阶段二：TTD 生成 STRM", lambda: _sync_ttd(get_cfg(), mode))
+        return _run_background("阶段二：TTD 生成 STRM", lambda progress_callback: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback))
 
     @app.post("/api/tasks/emby-refresh", dependencies=[Depends(verify_token)])
     def trigger_emby_refresh() -> Dict[str, Any]:
-        def job():
+        def job(progress_callback):
             cfg = get_cfg()
-            emit_progress("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
-            emit_progress("total", total=1)
-            emit_progress("start", file=cfg.emby.library_id or "全部媒体库")
+            progress_callback("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
+            progress_callback("total", total=1)
+            progress_callback("start", file=cfg.emby.library_id or "全部媒体库")
             with LocalStrmPipeline(cfg, get_db(cfg)) as pipe:
                 ok = pipe.notify_emby_refresh(force=True)
-            emit_progress("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
+            progress_callback("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
                           action="提交刷新请求", detail="Emby 已接受请求，实际扫描进度请在 Emby 查看" if ok else "Emby API 刷新失败，请查看日志")
             return {"triggered": ok, "confirmed": False, "message": "刷新请求已提交" if ok else "刷新请求失败"}
         return _run_background("Emby 媒体库刷新", job)
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
     def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
+        def _job(progress_callback):
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
@@ -856,7 +856,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return _run_background(label, _job)
 
     def _trigger_output(mode: str, req: OutputTaskRequest) -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
+        def _job(progress_callback):
             cfg = get_cfg()
             cloud_ctx = None
             try:
@@ -893,15 +893,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     @app.post("/api/tasks/incremental", dependencies=[Depends(verify_token)])
     def trigger_incremental_pipeline() -> Dict[str, Any]:
-        def _job() -> Dict[str, Any]:
+        def _job(progress_callback):
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
-            out["ttd_sync"] = _sync_ttd(cfg, "organized")
+            out["ttd_sync"] = _sync_ttd(cfg, "organized", progress_callback=progress_callback)
             if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
                 raise RuntimeError(out["ttd_sync"].get("message") or "TTD 增量 STRM 未确认完成，暂停元数据处理")
             with GuangyaCloudService(cfg.guangya) as cloud:
-                out["stage_three"] = _run_stage_three(cfg, db, cloud)
+                out["stage_three"] = _run_stage_three(cfg, db, cloud, progress_callback)
             return out
         return _run_background("增量媒体工作流（TTD → 最终媒体库 → MDCz / FFmpeg → Emby）", _job)
 
@@ -909,7 +909,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
         if not req.confirm_organize:
             raise HTTPException(status_code=400, detail="请先完成扫描预览并明确确认网盘整理")
-        def _job() -> Dict[str, Any]:
+        def _job(progress_callback):
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
@@ -925,7 +925,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                             dry_run=False, progress=emit_progress)
                     out["organize"] = org_rep.to_dict()
                     if org_rep.dry_run:
-                        emit_progress("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
+                        progress_callback("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
                         return out
                     if org_rep.errors:
                         raise RuntimeError(f"网盘整理有 {org_rep.errors} 项错误，暂停 TTD 和后续刮削")
@@ -934,7 +934,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     if action.action in {"organize_coded", "organize_uncoded"} and action.file_id
                 } if cfg.organize.enabled else None
                 out["ttd_sync"] = _sync_ttd(
-                    cfg, "organized", cloud, expected_file_ids=expected_ids
+                    cfg, "organized", cloud, expected_file_ids=expected_ids,
+                    progress_callback=progress_callback,
                 )
                 if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
                     raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
