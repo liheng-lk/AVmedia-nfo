@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from avmedia.config import AppConfig, MediaLibraryConfig, load_config, save_config
-from avmedia.media_libraries import legacy_media_library, validate_media_library
+from avmedia.media_libraries import apply_media_library_to_config, legacy_media_library, validate_media_library
 from avmedia.web.app import create_web_app
 
 
@@ -70,9 +70,32 @@ def test_rejects_nested_staging_and_output():
         validate_media_library(_library(media_output_dir="/media/strm/final"))
 
 
-def test_rejects_nested_source_and_output():
-    with pytest.raises(ValueError, match="来源目录"):
+def test_rejects_strm_source_that_is_not_the_staging_directory():
+    with pytest.raises(ValueError, match="来源必须与 TTD 中间库相同"):
         validate_media_library(_library(strm_source_dir="/media/adult/input"))
+
+
+def test_apply_media_library_maps_runtime_config_without_conflating_container_paths():
+    cfg = AppConfig()
+    library = _library(
+        strm_staging_dir="/srv/avmedia/staging",
+        strm_source_dir="/srv/avmedia/staging",
+        media_output_dir="/srv/avmedia/final",
+        ttd_container_dir="/app/strm",
+        mdcz_media_root="/mnt/movies",
+        emby_media_path="/data/library",
+    )
+    apply_media_library_to_config(cfg, library)
+
+    assert cfg.organize.source_dirs == ["/待整理"]
+    assert cfg.organize.target_root_dir == "/AV整理库"
+    assert cfg.scraper.strm_library_dir == "/srv/avmedia/staging"
+    assert cfg.scraper.final_media_dir == "/srv/avmedia/final"
+    assert cfg.tgtodrive.strm_output_dir == "/srv/avmedia/staging"
+    assert cfg.tgtodrive.container_strm_dir == "/app/strm"
+    assert cfg.mdcz.media_root == "/mnt/movies"
+    assert cfg.emby.media_path == "/data/library"
+    assert cfg.active_media_library_id == "library-1"
 
 
 def test_rejects_cloud_source_archive_overlap():
@@ -99,10 +122,24 @@ def test_media_library_api_crud_and_last_library_protection(tmp_path):
     assert listed.status_code == 200
     assert len(listed.json()["items"]) == 1
     assert listed.json()["items"][0]["id"] == "default"
+    assert listed.json()["active_id"] == "default"
 
     created = client.post("/api/media-libraries", headers=headers, json=_library())
     assert created.status_code == 200
     assert created.json()["created"] is True
+
+    activated = client.post(
+        "/api/media-libraries/library-1/activate",
+        headers=headers,
+    )
+    assert activated.status_code == 200
+    assert activated.json()["active_id"] == "library-1"
+    assert activated.json()["config"]["scraper"]["strm_library_dir"] == "/media/strm"
+    assert activated.json()["config"]["organize"]["source_dirs"] == ["/待整理"]
+
+    reloaded = load_config(config_path)
+    assert reloaded.active_media_library_id == "library-1"
+    assert reloaded.scraper.final_media_dir == "/media/adult"
 
     updated_payload = _library(name="更新后的媒体库")
     updated = client.put(
@@ -116,6 +153,8 @@ def test_media_library_api_crud_and_last_library_protection(tmp_path):
     deleted = client.delete("/api/media-libraries/library-1", headers=headers)
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
+    assert deleted.json()["active_id"] == "default"
+    assert load_config(config_path).active_media_library_id == "default"
 
     protected = client.delete("/api/media-libraries/default", headers=headers)
     assert protected.status_code == 409
@@ -140,3 +179,21 @@ def test_media_library_api_rejects_duplicate_name(tmp_path):
     )
     assert duplicate.status_code == 422
     assert "名称已存在" in duplicate.json()["detail"]
+
+
+
+def test_config_update_rejects_unknown_active_media_library(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    save_config(cfg, config_path)
+
+    client = TestClient(create_web_app(config_path))
+    headers = {"X-Access-Token": "test-token"}
+    payload = load_config(config_path).model_dump(mode="json")
+    payload["active_media_library_id"] = "missing-library"
+
+    response = client.put("/api/config", headers=headers, json=payload)
+    assert response.status_code == 422
+    assert "当前选中的媒体库不存在" in response.json()["detail"]
