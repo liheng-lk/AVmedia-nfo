@@ -116,7 +116,7 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                     "scheduler":{"pipeline":{"enabled":False}},"time":"12:00:00"}))
                 page.route(re.compile(r".*/api/tasks/history\?limit=50$"), lambda route: route.fulfill(json={"items":[
                     {"task_id":"old-run","task":"增量媒体工作流","workspace":"dashboard","status":"interrupted",
-                     "task_type":"incremental","started_at":"2026-12-01T10:00:00"}
+                     "task_type":"incremental","can_resume":True,"started_at":"2026-12-01T10:00:00"}
                 ]}))
                 page.route("**/api/tasks/history/old-run/resume", lambda route: route.fulfill(json={"started":True,"task_id":"resumed-run"}))
                 page.evaluate("refreshDashboard()")
