@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from avmedia.config import AppConfig, MediaLibraryConfig, load_config, save_config
+from avmedia.media_libraries import legacy_media_library, validate_media_library
+from avmedia.web.app import create_web_app
+
+
+def _library(**overrides):
+    payload = {
+        "id": "library-1",
+        "name": "测试媒体库",
+        "enabled": True,
+        "cloud_source_dirs": ["/待整理"],
+        "cloud_archive_dir": "/AV整理库",
+        "strm_staging_dir": "/media/strm",
+        "strm_source_dir": "/media/strm",
+        "media_output_dir": "/media/adult",
+        "ttd_container_dir": "/app/strm",
+        "mdcz_media_root": "/media/adult",
+        "emby_media_path": "/media/adult",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_legacy_config_migrates_to_default_media_library(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    cfg = AppConfig()
+    cfg.organize.source_dirs = ["/incoming"]
+    cfg.organize.target_root_dir = "/archive"
+    cfg.scraper.strm_library_dir = "/mnt/staging"
+    cfg.scraper.final_media_dir = "/mnt/library"
+    save_config(cfg, config_path)
+
+    loaded = load_config(config_path)
+
+    assert len(loaded.media_libraries) == 1
+    library = loaded.media_libraries[0]
+    assert library.id == "default"
+    assert library.cloud_source_dirs == ["/incoming"]
+    assert library.cloud_archive_dir == "/archive"
+    assert library.strm_staging_dir == "/mnt/staging"
+    assert library.strm_source_dir == "/mnt/staging"
+    assert library.media_output_dir == "/mnt/library"
+
+
+def test_valid_media_library_accepts_same_staging_and_source():
+    result = validate_media_library(_library())
+    assert result["strm_staging_dir"] == result["strm_source_dir"]
+
+
+@pytest.mark.parametrize(
+    "field,value,message",
+    [
+        ("strm_staging_dir", "relative/staging", "绝对路径"),
+        ("media_output_dir", "/", "根目录"),
+        ("ttd_container_dir", "app/strm", "绝对路径"),
+    ],
+)
+def test_rejects_invalid_paths(field, value, message):
+    with pytest.raises(ValueError, match=message):
+        validate_media_library(_library(**{field: value}))
+
+
+def test_rejects_nested_staging_and_output():
+    with pytest.raises(ValueError, match="中间目录"):
+        validate_media_library(_library(media_output_dir="/media/strm/final"))
+
+
+def test_rejects_nested_source_and_output():
+    with pytest.raises(ValueError, match="来源目录"):
+        validate_media_library(_library(strm_source_dir="/media/adult/input"))
+
+
+def test_rejects_cloud_source_archive_overlap():
+    with pytest.raises(ValueError, match="云端来源目录"):
+        validate_media_library(_library(cloud_archive_dir="/待整理/归档"))
+
+
+def test_rejects_duplicate_cloud_sources():
+    with pytest.raises(ValueError, match="不能重复"):
+        validate_media_library(_library(cloud_source_dirs=["/incoming", "/incoming"]))
+
+
+def test_media_library_api_crud_and_last_library_protection(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    save_config(cfg, config_path)
+
+    client = TestClient(create_web_app(config_path))
+    headers = {"X-Access-Token": "test-token"}
+
+    listed = client.get("/api/media-libraries", headers=headers)
+    assert listed.status_code == 200
+    assert len(listed.json()["items"]) == 1
+    assert listed.json()["items"][0]["id"] == "default"
+
+    created = client.post("/api/media-libraries", headers=headers, json=_library())
+    assert created.status_code == 200
+    assert created.json()["created"] is True
+
+    updated_payload = _library(name="更新后的媒体库")
+    updated = client.put(
+        "/api/media-libraries/library-1",
+        headers=headers,
+        json=updated_payload,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["item"]["name"] == "更新后的媒体库"
+
+    deleted = client.delete("/api/media-libraries/library-1", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+    protected = client.delete("/api/media-libraries/default", headers=headers)
+    assert protected.status_code == 409
+
+
+def test_media_library_api_rejects_duplicate_name(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    save_config(cfg, config_path)
+
+    client = TestClient(create_web_app(config_path))
+    headers = {"X-Access-Token": "test-token"}
+    first = client.post("/api/media-libraries", headers=headers, json=_library())
+    assert first.status_code == 200
+
+    duplicate = client.post(
+        "/api/media-libraries",
+        headers=headers,
+        json=_library(id="library-2"),
+    )
+    assert duplicate.status_code == 422
+    assert "名称已存在" in duplicate.json()["detail"]
