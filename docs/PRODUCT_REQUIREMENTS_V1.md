@@ -1,0 +1,1 @@
+AVmedia product requirements V1 have been committed on the design branch; see feat/mdcz-moviepilot-ui-rework/docs/PRODUCT_REQUIREMENTS_V1.md for the current approved product workflow specification. This main-branch pointer is temporary until the full design review is completed.
