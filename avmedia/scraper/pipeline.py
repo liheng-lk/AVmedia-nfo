@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -90,6 +90,7 @@ class LocalStrmPipeline:
         guangya_url_resolver: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.config = config
+        self.guangya_url_resolver = guangya_url_resolver
         self.scfg = config.scraper
         self.db = db
         self._owns_agg = aggregator is None
@@ -114,7 +115,7 @@ class LocalStrmPipeline:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def run(self, *, incremental: Optional[bool] = None, progress=None) -> ScrapeReport:
+    def run(self, *, incremental: Optional[bool] = None, progress=None, scope: str = 'all') -> ScrapeReport:
         """Scan `strm_library_dir` and process all `.strm` files."""
         inc = self.scfg.incremental if incremental is None else incremental
         report = ScrapeReport(incremental=inc)
@@ -131,13 +132,17 @@ class LocalStrmPipeline:
             lib_root.mkdir(parents=True, exist_ok=True)
             return report
 
-        strm_files = sorted(lib_root.rglob("*.strm"))
+        if scope not in {"all", "coded", "uncoded"}:
+            raise ValueError("未知刮削范围")
+        strm_files = sorted(path for path in lib_root.rglob("*.strm") if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(lib_root.resolve()))
+        if scope != "all":
+            strm_files = [path for path in strm_files if self._detect_code_and_manifest(path, extract_guangya_file_id(read_strm_url(path)))[0].is_coded == (scope == "coded")]
         emit("total", total=len(strm_files))
         logger.info("在 %s 发现 %d 个本地 STRM 文件 (incremental=%s)", lib_root, len(strm_files), inc)
 
         changed_count = 0
         today_str = datetime.now().strftime("%Y%m%d")
-        max_workers = max(1, self.scfg.max_workers)
+        max_workers = 1 if self.scfg.organize_loose_strm else max(1, self.scfg.max_workers)
         logger.info("启动并发刮削 (max_workers=%d)", max_workers)
 
         def _safe_process(strm_file: Path) -> ScrapeItemResult:
@@ -185,18 +190,99 @@ class LocalStrmPipeline:
         )
         return report
 
-    def run_outputs(self, mode: str, *, overwrite: bool = False, progress=None) -> Dict[str, object]:
-        """Generate only requested output, without moving or renaming source STRM files."""
-        if mode not in {"poster", "nfo"}:
-            raise ValueError("未知输出类型")
-        root = Path(self.scfg.strm_library_dir).resolve()
+    def publish_strm_to_final(self, *, progress=None) -> Dict[str, object]:
+        """Atomically publish verified STRM files from the TTD staging tree to the final Emby tree.
+
+        Only STRM files are copied. Source staging files are never moved or deleted.
+        If a STRM URL changes, stale NFO/artwork in the destination folder is invalidated.
+        """
+        source_root = Path(self.scfg.strm_library_dir).resolve()
+        final_root = Path(self.scfg.final_media_dir).resolve()
         emit = progress or (lambda *args, **kwargs: None)
-        label = "海报截图" if mode == "poster" else "NFO 生成"
+        if source_root == final_root or source_root in final_root.parents or final_root in source_root.parents:
+            raise ValueError("STRM 中间目录与最终媒体目录不能相同或互相嵌套")
+        if not source_root.is_dir():
+            raise FileNotFoundError(f"STRM 中间目录不存在：{source_root}")
+        final_root.mkdir(parents=True, exist_ok=True)
+        categories = {self.scfg.coded_subdir, self.scfg.uncoded_subdir}
+        files = sorted(path for path in source_root.rglob("*.strm")
+                       if path.is_file() and not path.is_symlink()
+                       and path.resolve().is_relative_to(source_root))
+        counts = {"total": len(files), "processed": 0, "created": 0, "updated": 0,
+                  "skipped": 0, "errors": 0}
+        items = []
+        emit("phase", phase="发布 STRM 到最终媒体库", detail="校验播放地址与光鸭 file_id")
+        emit("total", total=len(files))
+        for index, source in enumerate(files, 1):
+            relative = source.relative_to(source_root)
+            status, detail = "error", ""
+            target = final_root / relative
+            emit("start", key=str(source), file=str(source))
+            file_id = ""
+            try:
+                if not relative.parts or relative.parts[0] not in categories:
+                    raise ValueError("STRM 不在有番号/无番号分类目录内")
+                url = read_strm_url(source)
+                file_id = extract_guangya_file_id(url)
+                if not url or not file_id:
+                    raise ValueError("STRM 播放地址为空或无法解析光鸭 file_id")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.resolve().is_relative_to(final_root):
+                    raise ValueError("目标路径越界，拒绝写入")
+                if target.is_symlink():
+                    raise ValueError("目标 STRM 是符号链接，拒绝覆盖")
+                content = source.read_bytes()
+                previous = target.read_bytes() if target.is_file() else None
+                if previous == content:
+                    status, detail = "skipped", "STRM 内容未变化"
+                    counts["skipped"] += 1
+                else:
+                    temporary = target.with_name(target.name + ".avmedia-tmp")
+                    if temporary.exists() or temporary.is_symlink():
+                        temporary.unlink()
+                    temporary.write_bytes(content)
+                    temporary.replace(target)
+                    if previous is None:
+                        counts["created"] += 1
+                        detail = "已发布新 STRM"
+                    else:
+                        counts["updated"] += 1
+                        detail = "播放地址已变化，已更新 STRM 并清理过期元数据"
+                        for stale in (target.with_suffix(".nfo"), target.parent / "poster.jpg",
+                                      target.parent / "fanart.jpg", target.parent / "movie.nfo"):
+                            if stale.is_file() and not stale.is_symlink():
+                                stale.unlink()
+                    status = "success"
+            except Exception as exc:
+                detail = str(exc)
+                counts["errors"] += 1
+                logger.warning("[最终媒体库] 发布失败 %s: %s", source, exc)
+            counts["processed"] += 1
+            item = {"source": str(source), "target": str(target), "file_id": file_id,
+                    "status": status, "detail": detail}
+            items.append(item)
+            emit("result", key=str(source), file=str(source), target=str(target),
+                 status="error" if status == "error" else "skipped" if status == "skipped" else "success",
+                 action="发布 STRM", detail=detail)
+            logger.info("[最终媒体库 %d/%d] %s：%s", index, len(files), status, target)
+        return {**counts, "source_root": str(source_root), "final_root": str(final_root),
+                "items": items[-200:]}
+
+    def run_outputs(self, mode: str, *, overwrite: bool = False, progress=None,
+                    root_dir: Optional[str | Path] = None) -> Dict[str, object]:
+        """Generate only requested output, without moving or renaming source STRM files."""
+        if mode not in {"poster", "nfo", "uncoded"}:
+            raise ValueError("未知输出类型")
+        root = Path(root_dir or self.scfg.strm_library_dir).resolve()
+        emit = progress or (lambda *args, **kwargs: None)
+        label = {"poster":"海报截图","nfo":"NFO 生成","uncoded":"无番号 · 网盘直链提取"}[mode]
         emit("phase", phase=label, detail="扫描本地媒体库")
         if not root.is_dir():
             raise FileNotFoundError("STRM 媒体库目录不存在")
         files = sorted(path for path in root.rglob("*.strm")
                        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root))
+        if mode == "uncoded":
+            files = [path for path in files if not self._detect_code_and_manifest(path, extract_guangya_file_id(read_strm_url(path)), root_dir=root)[0].is_coded]
         counts = {"total": len(files), "processed": 0, "success": 0, "skipped": 0, "errors": 0}
         items = []
         emit("total", total=len(files))
@@ -210,12 +296,48 @@ class LocalStrmPipeline:
             try:
                 if target.is_symlink():
                     raise ValueError("拒绝写入符号链接")
-                if target.exists() and not overwrite:
+                if mode == "uncoded":
+                    nfo, poster = path.with_suffix(".nfo"), path.parent / "poster.jpg"
+                    if nfo.is_symlink() or poster.is_symlink() or len(list(path.parent.glob("*.strm"))) > 1:
+                        raise ValueError("不安全的输出位置或同目录存在多个 STRM")
+                    if nfo.exists() and poster.exists() and not overwrite:
+                        status, detail = "skipped", "NFO 与海报已存在"
+                    else:
+                        url = read_strm_url(path)
+                        fid = extract_guangya_file_id(url)
+                        direct = ""
+                        _, manifest = self._detect_code_and_manifest(path, fid, root_dir=root)
+                        title = Path(str(manifest["original_name"])).stem if manifest and manifest.get("original_name") else path.stem
+                        if self.scfg.guangya_direct_url_fallback and fid and self.guangya_url_resolver:
+                            try:
+                                direct = self.guangya_url_resolver(fid)
+                            except Exception:
+                                logger.warning("网盘直链获取失败，尝试原 STRM 链接")
+                        source_url = direct or url
+                        media_info = self.screenshot.probe_media_info(source_url)
+                        if not any(media_info.get(key) for key in ("duration_sec", "video_codec", "width", "height", "audio_codec")):
+                            raise RuntimeError("ffprobe 未提取到有效媒体参数，未生成不完整的无番号 NFO")
+                        if overwrite or not nfo.exists():
+                            xml = build_uncoded_nfo_xml(title=title, unique_key=str(path.relative_to(root).with_suffix("")),
+                                                        default_plot=self.scfg.unknown_default_plot,
+                                                        pending_tag=self.scfg.unknown_pending_tag, lockdata=self.scfg.nfo_lockdata,
+                                                        media_info=media_info)
+                            write_nfo_file(xml, nfo)
+                        if overwrite or not poster.exists():
+                            shot = self.screenshot.extract_poster(source_url, poster, copy_as_fanart=False)
+                            if not shot and direct and url != direct:
+                                shot = self.screenshot.extract_poster(url, poster, copy_as_fanart=False)
+                            if not shot:
+                                raise RuntimeError("NFO 已保留，但截图失败，请检查网盘直链或 TTD 播放")
+                        self.db.upsert_pending_unknown(strm_path=path, folder_path=path.parent, folder_name=path.parent.name,
+                            original_title=title, strm_url=url, file_id=fid, poster_path=str(poster), nfo_path=str(nfo), status="pending")
+                        status, detail = "success", "基础 NFO 与海报已生成"
+                elif target.exists() and not overwrite:
                     status, detail = "skipped", "输出已存在"
                 else:
                     url = read_strm_url(path)
                     fid = extract_guangya_file_id(url)
-                    parsed, manifest = self._detect_code_and_manifest(path, fid)
+                    parsed, manifest = self._detect_code_and_manifest(path, fid, root_dir=root)
                     if mode == "poster":
                         if not url:
                             raise ValueError("STRM 播放地址为空")
@@ -257,7 +379,7 @@ class LocalStrmPipeline:
         return {**counts, "mode": mode, "overwrite": overwrite, "items": items[-200:]}
 
     def _detect_code_and_manifest(
-        self, strm_file: Path, file_id: str
+        self, strm_file: Path, file_id: str, *, root_dir: Optional[str | Path] = None
     ) -> tuple[ParsedMediaCode, Optional[Dict[str, object]]]:
         """Resolve AV code and Stage 1 manifest metadata from STRM filename, folder, or `file_id`."""
         manifest = self.db.lookup_manifest(
@@ -269,7 +391,22 @@ class LocalStrmPipeline:
             fc2_prefix_style=self.config.organize.fc2_prefix_style,
             custom_regexes=self.config.organize.custom_code_regexes,
         )
-        if not parsed.is_coded:
+        # Stage 1 may have parsed a syntactically valid but unverified candidate.
+        # Preserve that classification across the STRM hand-off using the file-id manifest.
+        library_root = Path(root_dir or self.scfg.strm_library_dir).resolve()
+        try:
+            relative_parts = strm_file.resolve().relative_to(library_root).parts
+        except ValueError:
+            relative_parts = ()
+        # The top-level Stage 1 category is authoritative. A filename that happens
+        # to contain a code-like token inside 无番号 must not be reclassified.
+        force_uncoded = bool(
+            (relative_parts and relative_parts[0] == self.scfg.uncoded_subdir)
+            or (manifest and manifest.get("metadata_status") == "not_found")
+        )
+        if force_uncoded:
+            parsed = replace(parsed, code=None, prefix="", number="", category="unknown")
+        if not force_uncoded and not parsed.is_coded:
             parent_parsed = parse_media_filename(
                 f"{strm_file.parent.name}.strm",
                 fc2_prefix_style=self.config.organize.fc2_prefix_style,
@@ -278,7 +415,7 @@ class LocalStrmPipeline:
             if parent_parsed.is_coded:
                 parsed = parent_parsed
 
-        if not parsed.is_coded and manifest and manifest.get("code"):
+        if not force_uncoded and not parsed.is_coded and manifest and manifest.get("code"):
             m_code = str(manifest["code"])
             m_parsed = parse_media_filename(
                 f"{m_code}.strm",
@@ -327,6 +464,8 @@ class LocalStrmPipeline:
             dest_path = dest_dir / new_strm_name
             if dest_path.resolve() != strm_file.resolve():
                 old_parent = strm_file.parent
+                if dest_path.exists() or dest_path.is_symlink():
+                    raise FileExistsError(f'目标 STRM 已存在，拒绝覆盖: {dest_path}')
                 shutil.move(str(strm_file), str(dest_path))
                 self._cleanup_empty_dir(old_parent, stop_at=lib_root)
             return dest_path
@@ -381,7 +520,9 @@ class LocalStrmPipeline:
         if not nfo_file.exists() or not poster_file.exists():
             return False
         rec = self.db.get_strm_record(strm_file)
-        if rec and rec.get("status") == "ok" and abs(float(rec["strm_mtime"]) - strm_mtime) < 1e-3:
+        if rec is None:
+            return nfo_file.stat().st_size > 0 and poster_file.stat().st_size > 0
+        if rec.get("status") == "ok" and abs(float(rec["strm_mtime"]) - strm_mtime) < 1e-3:
             return True
         return False
 
@@ -396,7 +537,7 @@ class LocalStrmPipeline:
         try:
             strm_url = read_strm_url(strm_file)
             file_id = extract_guangya_file_id(strm_url)
-            parsed, manifest = self._detect_code_and_manifest(strm_file, file_id)
+            parsed, manifest = self._detect_code_and_manifest(strm_file, file_id, root_dir=self.scfg.final_media_dir)
 
             strm_file = self._ensure_standard_local_layout(
                 strm_file, lib_root, parsed, today_str, file_id
@@ -640,12 +781,14 @@ class LocalStrmPipeline:
                 category="custom",
             )
 
-        lib_root = Path(self.scfg.strm_library_dir)
+        lib_root = Path(self.scfg.final_media_dir)
         dest_dir = lib_root / self.scfg.coded_subdir / parsed.code
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_strm = dest_dir / f"{parsed.code}.strm"
 
         old_folder = src_strm.parent
+        if dest_strm.exists() or dest_strm.is_symlink():
+            raise FileExistsError(f'目标 STRM 已存在，拒绝覆盖: {dest_strm}')
         shutil.move(str(src_strm), str(dest_strm))
 
         # Remove old uncoded NFO/poster and clean up old folder
@@ -659,6 +802,21 @@ class LocalStrmPipeline:
 
         strm_url = read_strm_url(dest_strm)
         file_id = extract_guangya_file_id(strm_url)
+        old_manifest = self.db.lookup_manifest(file_id=file_id) if file_id else None
+        if file_id:
+            self.db.save_manifest_entry(
+                file_id=file_id,
+                original_name=str((old_manifest or {}).get("original_name") or src_strm.name),
+                new_name=dest_strm.name,
+                folder_name=parsed.code,
+                target_rel_dir=f"{self.scfg.coded_subdir}/{parsed.code}",
+                code=parsed.code,
+                candidate_code=parsed.code,
+                has_chinese_sub=parsed.has_chinese_sub,
+                size_bytes=dest_strm.stat().st_size,
+                metadata_status="manual",
+                metadata_title=str((old_manifest or {}).get("metadata_title") or ""),
+            )
         res = self._run_coded_branch(
             strm_file=dest_strm,
             strm_mtime=dest_strm.stat().st_mtime,
@@ -667,7 +825,7 @@ class LocalStrmPipeline:
             parsed=parsed,
             manifest=None,
         )
-        if self.config.emby.enabled:
+        if self.config.emby.enabled and res.status == "ok":
             self.notify_emby_refresh()
         return res
 

@@ -11,7 +11,7 @@ services:
       AVMEDIA_CONFIG: "/app/config/config.yaml"
       AVMEDIA_WEB_USER: "admin"
       AVMEDIA_WEB_PASSWORD: "" # 必填：设置独立强密码
-      AVMEDIA_STRM_DIR: "/media/adult"
+      AVMEDIA_STRM_DIR: "/media/strm"
       AVMEDIA_TTD_URL: "http://127.0.0.1:12366"
       AVMEDIA_TTD_USER: &ttd_user "admin"
       AVMEDIA_TTD_PASSWORD: &ttd_password "" # 必填：设置 TTD 强密码，下方自动复用
@@ -24,7 +24,8 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./tgtodrive/db:/app/ttd_db
-      - ./media/adult:/media/adult
+      - ./media/strm:/media/strm # TTD STRM 中间库
+      - ./media/adult:/media/adult # 最终媒体库，与 MDCz / Emby 共用宿主机目录
     restart: unless-stopped
 
   tgtodrive:
@@ -37,7 +38,7 @@ services:
       ENV_WEB_PASSWORD: *ttd_password
     volumes:
       - ./tgtodrive/db:/app/db
-      - ./media/adult:/app/strm
+      - ./media/strm:/app/strm
     restart: unless-stopped
 
   emby:
@@ -55,3 +56,19 @@ services:
     # devices:
     #   - /dev/dri:/dev/dri
     restart: unless-stopped
+
+  # 可选：MDCz 有番号元数据刮削服务。启用 profile 后再启动：
+  # docker compose --profile mdcz up -d mdcz
+  mdcz:
+    image: ghcr.io/shotheadman/mdcz:latest
+    container_name: mdcz
+    profiles: ["mdcz"]
+    restart: unless-stopped
+    ports:
+      - "3838:3838"
+    environment:
+      MDCZ_HOST: "0.0.0.0"
+      MDCZ_ADMIN_PASSWORD: "${MDCZ_ADMIN_PASSWORD:-}"
+    volumes:
+      - ./mdcz/data:/data
+      - ./media/adult:/media/adult

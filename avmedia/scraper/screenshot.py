@@ -14,6 +14,7 @@ Stability features:
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import subprocess
@@ -259,6 +260,37 @@ class ScreenshotExtractor:
                         temp.unlink()
                     except OSError:
                         pass
+
+    def probe_media_info(self, strm_url: str) -> dict:
+        """Read stream metadata without downloading the complete media file."""
+        if not strm_url:
+            return {}
+        url = rewrite_strm_play_url(strm_url, self.ttd_cfg.play_url_host_rewrite)
+        resolved = self._resolve_redirect_url(url) or url
+        timeout_us = str(int(max(12.0, self.scraper_cfg.timeout_sec) * 1_000_000))
+        command = [self.scraper_cfg.ffprobe_bin, "-v", "error", "-rw_timeout", timeout_us,
+                   "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,channels,sample_rate,bit_rate",
+                   "-of", "json", resolved]
+        try:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=max(20.0, self.scraper_cfg.timeout_sec), check=False)
+            if result.returncode != 0:
+                logger.info("ffprobe 元数据读取失败，继续截图")
+                return {}
+            payload = json.loads(result.stdout.decode("utf-8", errors="replace"))
+            streams = payload.get("streams") if isinstance(payload, dict) else []
+            fmt = payload.get("format") if isinstance(payload, dict) else {}
+            video = next((x for x in streams or [] if x.get("codec_type") == "video"), {})
+            audio = next((x for x in streams or [] if x.get("codec_type") == "audio"), {})
+            duration = (fmt or {}).get("duration")
+            return {"duration_sec": float(duration) if duration else None,
+                    "video_codec": video.get("codec_name"), "width": video.get("width"),
+                    "height": video.get("height"), "bit_rate": video.get("bit_rate") or (fmt or {}).get("bit_rate"),
+                    "audio_codec": audio.get("codec_name"), "audio_channels": audio.get("channels"),
+                    "sample_rate": audio.get("sample_rate")}
+        except Exception as exc:
+            logger.info("ffprobe 元数据读取异常，继续截图：%s", type(exc).__name__)
+            return {}
 
     def _maybe_copy_fanart(self, poster_path: Path, copy_as_fanart: Optional[bool]) -> None:
         do_copy = (

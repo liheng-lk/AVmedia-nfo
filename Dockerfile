@@ -29,6 +29,6 @@ RUN mkdir -p /app/data /app/logs /media/adult
 EXPOSE 8090
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8090/api/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8090/api/ready || exit 1
 
 CMD ["avmedia", "serve"]

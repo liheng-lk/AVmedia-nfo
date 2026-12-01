@@ -51,6 +51,10 @@ class TaskProgress:
             elif event == "finish":
                 self.state = data.get("state", "finished")
                 self.active.clear()
+                if self.phase:
+                    stage = self._stage()
+                    stage["state"] = self.state
+                    self.stages.append(stage)
             if event in {"message", "finish", "phase"}:
                 self.message = str(data.get("detail", ""))
             if event in {"phase", "message", "result", "finish"}:

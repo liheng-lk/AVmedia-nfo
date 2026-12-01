@@ -188,6 +188,7 @@ def test_local_strm_pipeline_coded_and_uncoded_and_promote(
 
     cfg = AppConfig()
     cfg.scraper.strm_library_dir = str(media_dir)
+    cfg.scraper.final_media_dir = str(media_dir)
     cfg.scraper.screenshot_timestamps_sec = [1, 0]
     cfg.scraper.request_delay_sec = 0.0
 
@@ -258,6 +259,10 @@ def test_local_strm_pipeline_coded_and_uncoded_and_promote(
         assert (media_dir / "有番号" / "IPX-777" / "poster.jpg").exists()
         assert not uncoded_dir.exists()
         assert db.list_pending_unknowns() == []
+        promoted_manifest = db.lookup_manifest(file_id="1960000000000000099")
+        assert promoted_manifest is not None
+        assert promoted_manifest["code"] == "IPX-777"
+        assert promoted_manifest["metadata_status"] == "manual"
 
 
 def test_loose_uncoded_strm_keeps_filename_and_cloud_manifest(tmp_path: Path) -> None:
@@ -324,3 +329,107 @@ def test_independent_poster_and_nfo_outputs(tmp_path, mock_ttd_media_server):
         assert path.with_suffix(".nfo").read_bytes() == before
         assert pipe.run_outputs("poster")["skipped"] == 1
     assert any(event == "result" and data["file"] == str(path) and data["status"] == "success" for event,data in events)
+
+def test_uncoded_manual_uses_cloud_link_first(tmp_path, monkeypatch):
+    cfg=AppConfig()
+    root=tmp_path/"library"
+    folder=root/"旅行记录"
+    folder.mkdir(parents=True)
+    cfg.scraper.strm_library_dir=str(root)
+    path=folder/"旅行记录.strm"
+    path.write_text("http://localhost/playgy/1960000000000000099",encoding="utf-8")
+    calls=[]
+    probe_calls=[]
+    with LocalStrmPipeline(cfg,StateDatabase(tmp_path/"state.db"),guangya_url_resolver=lambda fid: "https://example.test/direct.mp4") as pipe:
+        def capture(url,target,**kwargs):
+            calls.append(url)
+            target.write_bytes(b"fake-poster")
+            return target
+        def probe(url):
+            probe_calls.append(url)
+            return {"duration_sec":3600,"video_codec":"h264","width":1920,"height":1080,"audio_codec":"aac","audio_channels":2}
+        monkeypatch.setattr(pipe.screenshot,"extract_poster",capture)
+        monkeypatch.setattr(pipe.screenshot,"probe_media_info",probe)
+        result=pipe.run_outputs("uncoded")
+        assert result["success"]==1 and path.with_suffix(".nfo").exists()
+        assert calls==["https://example.test/direct.mp4"]
+        assert probe_calls==["https://example.test/direct.mp4"]
+        assert pipe.run_outputs("uncoded")["skipped"]==1
+
+
+def test_uncoded_nfo_contains_ffprobe_stream_details():
+    from avmedia.scraper.nfo import build_uncoded_nfo_xml
+    from xml.etree import ElementTree as ET
+    xml = build_uncoded_nfo_xml(title="旅行记录", unique_key="无番号/旅行记录/旅行记录",
+                                media_info={"duration_sec": 3600, "video_codec": "h264",
+                                            "width": 1920, "height": 1080,
+                                            "audio_codec": "aac", "audio_channels": 2})
+    root = ET.fromstring(xml)
+    assert root.findtext("runtime") == "60"
+    assert root.findtext("fileinfo/streamdetails/video/codec") == "h264"
+    assert root.findtext("fileinfo/streamdetails/video/width") == "1920"
+    assert root.findtext("fileinfo/streamdetails/audio/codec") == "aac"
+
+
+def test_publish_strm_to_separate_final_media_root_and_keep_staging_immutable(tmp_path: Path) -> None:
+    staging = tmp_path / "staging"
+    final = tmp_path / "final"
+    coded = staging / "有番号" / "SSIS-123" / "SSIS-123.strm"
+    uncoded = staging / "无番号" / "SSIS-123 - 未匹配" / "SSIS-123 - 未匹配.strm"
+    coded.parent.mkdir(parents=True)
+    uncoded.parent.mkdir(parents=True)
+    coded.write_text("http://ttd.local/playgy/1960000000000000001\\n", encoding="utf-8")
+    uncoded.write_text("http://ttd.local/playgy/1960000000000000002\\n", encoding="utf-8")
+
+    cfg = AppConfig()
+    cfg.scraper.strm_library_dir = str(staging)
+    cfg.scraper.final_media_dir = str(final)
+    db = StateDatabase(tmp_path / "state.db")
+    db.save_manifest_entry(
+        file_id="1960000000000000002", original_name="SSIS-123 - 未匹配.mp4",
+        new_name="SSIS-123 - 未匹配.mp4", folder_name="SSIS-123 - 未匹配",
+        target_rel_dir="无番号/SSIS-123 - 未匹配", candidate_code="SSIS-123",
+        metadata_status="not_found",
+    )
+
+    with LocalStrmPipeline(cfg, db) as pipe:
+        first = pipe.publish_strm_to_final()
+        assert first["created"] == 2 and first["errors"] == 0
+        assert coded.exists() and uncoded.exists()  # staging is never moved
+        final_uncoded = final / "无番号" / "SSIS-123 - 未匹配" / uncoded.name
+        parsed, manifest = pipe._detect_code_and_manifest(final_uncoded, "1960000000000000002", root_dir=final)
+        assert not parsed.is_coded
+        assert manifest and manifest["metadata_status"] == "not_found"
+        legacy_uncoded = final / "无番号" / "FC2-1234567 - 旧资源" / "FC2-1234567 - 旧资源.strm"
+        legacy_uncoded.parent.mkdir(parents=True)
+        legacy_uncoded.write_text("http://ttd.local/playgy/1960000000000000003", encoding="utf-8")
+        parsed_without_manifest, _ = pipe._detect_code_and_manifest(
+            legacy_uncoded, "1960000000000000003", root_dir=final)
+        assert not parsed_without_manifest.is_coded
+        legacy_uncoded.unlink()
+        legacy_uncoded.parent.rmdir()
+        second = pipe.publish_strm_to_final()
+        assert second["skipped"] == 2 and second["errors"] == 0
+
+        final_uncoded.with_suffix(".nfo").write_text("stale", encoding="utf-8")
+        (final_uncoded.parent / "poster.jpg").write_bytes(b"stale")
+        uncoded.write_text("http://ttd.local/playgy/1960000000000000099\\n", encoding="utf-8")
+        third = pipe.publish_strm_to_final()
+        assert third["updated"] == 1 and third["errors"] == 0
+        assert not final_uncoded.with_suffix(".nfo").exists()
+        assert not (final_uncoded.parent / "poster.jpg").exists()
+
+
+def test_uncoded_requires_valid_ffprobe_metadata_before_nfo(tmp_path):
+    cfg=AppConfig()
+    root=tmp_path/"library"
+    folder=root/"无番号"/"旅行记录"
+    folder.mkdir(parents=True)
+    path=folder/"旅行记录.strm"
+    path.write_text("http://localhost/playgy/1960000000000000099",encoding="utf-8")
+    with LocalStrmPipeline(cfg,StateDatabase(tmp_path/"state.db"),guangya_url_resolver=lambda fid:"https://example.test/direct.mp4") as pipe:
+        pipe.screenshot.probe_media_info=lambda url: {}
+        pipe.screenshot.extract_poster=lambda url,target,**kwargs: target
+        result=pipe.run_outputs("uncoded",root_dir=root)
+    assert result["errors"] == 1
+    assert not path.with_suffix(".nfo").exists()

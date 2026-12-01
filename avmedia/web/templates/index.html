@@ -280,6 +280,29 @@
     }
     .qr-box { text-align: center; margin-top: 16px; }
     .qr-box img { width: 180px; height: 180px; border-radius: 8px; background: white; padding: 8px; }
+    .workspace-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+    .workspace-grid > * {min-width:0}
+    .stats {grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+    .service-grid .metric {font-size:22px}
+    .service-grid .metric[data-ok="true"] {color:var(--success)}
+    .service-grid .metric[data-ok="false"] {color:var(--warning)}
+    .workspace-grid .card {margin-bottom:0}
+    .workspace-grid .form-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .section-heading {margin:0 0 14px;font-size:18px;font-weight:650}
+    .actionbar {display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0}
+    .metric {font-size:24px;font-weight:650}
+    .service-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+    .service-grid .card {padding:16px;margin:0;min-width:0}
+    .service-grid .hint {margin:7px 0 0;overflow-wrap:anywhere}
+    .card .card {padding:0;border:0;background:transparent;box-shadow:none}
+    .form-group {min-width:0;margin-bottom:10px}
+    .form-grid {gap:10px 14px}
+    #taskResult {white-space:pre-wrap;overflow-wrap:anywhere}
+    details {border-top:1px solid var(--border);padding:12px 0}
+    summary {cursor:pointer;font-size:13px;font-weight:600}
+    details > .form-grid,details > .btn-group {margin-top:12px}
+    #configResult:empty {display:none}
+    @media(max-width:1100px){.service-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media (max-width: 768px) {
       body { flex-direction: column; }
       .sidebar { width: 100%; border-right: 0; }
@@ -290,7 +313,9 @@
       .main { width: 100%; }
       .content { padding: 12px; }
       .topbar { padding: 0 12px; }
-      .form-grid { grid-template-columns: minmax(0, 1fr); }
+      .form-grid, .workspace-grid, .workspace-grid .form-grid { grid-template-columns: minmax(0, 1fr); }
+      .service-grid,.stats {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+      .card {padding:14px}
     }
   </style>
 </head>
@@ -306,9 +331,6 @@
       <div class="nav-item active" data-page="dashboard">
         <span class="icon">▣</span> 总览
       </div>
-      <div class="nav-item" data-page="auth">
-        <span class="icon">◎</span> 光鸭登录
-      </div>
       <div class="nav-item" data-page="organize"><span class="icon">▤</span> 网盘整理</div>
       <div class="nav-item" data-page="strm"><span class="icon">↗</span> STRM 生成</div>
       <div class="nav-item" data-page="scrape"><span class="icon">▧</span> STRM 刮削</div>
@@ -317,7 +339,7 @@
         <span class="icon">◻</span> 待完善
       </div>
       <div class="nav-item" data-page="config">
-        <span class="icon">⚙</span> 配置
+        <span class="icon">⚙</span> 服务配置
       </div>
       <div class="nav-item" data-page="logs">
         <span class="icon">≡</span> 日志
@@ -342,17 +364,20 @@
     <div class="content">
       <!-- Dashboard -->
       <div id="page-dashboard" class="page active">
-        <div class="stats">
-          <div class="stat-card"><div class="stat-label">网盘已整理</div><div class="stat-value" id="stCloud">—</div></div>
-          <div class="stat-card"><div class="stat-label">有番号已刮削</div><div class="stat-value" id="stCoded">—</div></div>
-          <div class="stat-card"><div class="stat-label">无番号已处理</div><div class="stat-value" id="stUncoded">—</div></div>
-          <div class="stat-card"><div class="stat-label">待人工完善</div><div class="stat-value" id="stPending">—</div></div>
-        </div>
-
-        <div class="card"><h2>处理流程</h2><p class="hint">各阶段可独立执行。先整理网盘，再生成 STRM，然后刮削本地媒体，最后通知 Emby。</p><div class="btn-group">
-        <button class="btn secondary" onclick="switchPage('organize')">1. 网盘整理</button><button class="btn secondary" onclick="switchPage('strm')">2. STRM 生成</button><button class="btn secondary" onclick="switchPage('scrape')">3. STRM 刮削</button><button class="btn secondary" onclick="switchPage('emby')">4. Emby 联动</button></div>
-        <p class="hint" style="margin-top:12px">全流程遵守已保存的整理预览设置，TTD 未确认完成时停止后续步骤。</p>
-        <button class="btn success" onclick="runTask('/api/tasks/pipeline', {})">执行完整流水线</button></div>
+        <h1 class="section-heading">服务状态 <span id="dashboardTime" class="hint"></span></h1>
+        <div class="service-grid">
+          <div class="card"><div class="stat-label">AVmedia-nfo</div><div class="metric">在线</div><p class="hint">控制台 API</p></div>
+          <div class="card"><div class="stat-label">TgtoDrive</div><div class="metric" id="svcTtd">检测中</div><p class="hint">服务连通性</p></div>
+          <div class="card"><div class="stat-label">光鸭网盘</div><div class="metric" id="svcCloud">检测中</div><p class="hint" id="cloudSummary">账号与目录访问</p></div>
+          <div class="card"><div class="stat-label">Emby</div><div class="metric" id="svcEmby">检测中</div><p class="hint" id="embySummary">API 与媒体库路径</p></div>
+        </div><h2 class="section-heading">媒体库统计</h2><div class="stats">
+          <div class="stat-card"><div class="stat-label">Emby 电影数</div><div class="stat-value" id="stEmby">—</div></div>
+<div class="stat-card"><div class="stat-label">本地 STRM</div><div class="stat-value" id="stStrm">—</div></div>
+<div class="stat-card"><div class="stat-label">网盘已整理</div><div class="stat-value" id="stCloud">—</div></div>
+<div class="stat-card"><div class="stat-label">有番号已刮削</div><div class="stat-value" id="stCoded">—</div></div>
+<div class="stat-card"><div class="stat-label">无番号已处理</div><div class="stat-value" id="stUncoded">—</div></div>
+<div class="stat-card"><div class="stat-label">待人工完善</div><div class="stat-value" id="stPending">—</div></div>
+        </div><div class="card"><h2>自动任务</h2><p class="hint" id="scheduleSummary">读取状态…</p><button class="btn secondary" onclick="switchPage('strm')">自动同步设置</button></div>
         <div class="card" id="sharedProgress"><h2>当前任务监控</h2>          <div id="taskStatus" class="task-status" style="display:none;">
             <div class="spinner"></div>
             <span id="taskStatusText">任务执行中...</span>
@@ -364,15 +389,28 @@
           <pre id="taskResult" style="display:none; margin-top:12px; background:#070a10; padding:12px; border-radius:6px; font-size:12px; max-height:200px; overflow:auto;"></pre>
 </div>
       </div>
-      <div id="page-organize" class="page"><div class="card"><h2>网盘整理</h2><p class="hint">仅对光鸭网盘进行识别、归档和可选小文件过滤，不生成 STRM 或元数据。</p><div id="organizeForm"></div><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存整理配置</button><button class="btn warning" onclick="runTask('/api/tasks/organize',{dry_run:true})">整理预览</button><button class="btn" onclick="runTask('/api/tasks/organize',{dry_run:false})">执行网盘整理</button></div></div></div>
-      <div id="page-strm" class="page"><div class="card"><h2>STRM 生成（TTD）</h2><p class="hint">由 TgtoDrive 生成 STRM。整理目录模式只同步有番号/无番号子目录；另一模式仅触发 TTD 已配置任务，不承诺全量重建。</p><div id="ttdForm"></div><div id="localForm"></div><p id="inventory" class="hint">读取本地媒体库统计…</p><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存 STRM 配置</button><button class="btn secondary" onclick="loadInventory()">刷新本地数量</button><button class="btn" onclick="runTask('/api/tasks/ttd-sync',{mode:'organized'})">生成 STRM（TTD）</button><button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync',{mode:'configured'})">触发 TTD 已配置任务</button></div></div></div>
-      <div id="page-scrape" class="page"><div class="card"><h2>STRM 刮削与本地整理</h2><p class="hint">仅处理本地 STRM；增量跳过完整记录，全量重新刮削。独立海报/NFO 任务不移动 STRM，默认不覆盖。</p><div id="scraperForm"></div><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存刮削配置</button><button class="btn" onclick="runTask('/api/tasks/scrape',{incremental:true})">增量刮削</button><button class="btn warning" onclick="runTask('/api/tasks/scrape',{incremental:false})">全量刮削</button><button class="btn secondary" onclick="runTask('/api/tasks/posters',{overwrite:false})">提取缺失海报</button><button class="btn secondary" onclick="runTask('/api/tasks/nfo',{overwrite:false})">生成缺失 NFO</button></div></div></div>
-      <div id="page-emby" class="page"><div class="card"><h2>Emby 联动</h2><p class="hint">测试 API、获取媒体库并选择刷新范围。自动刷新开关仅控制刮削后联动；手动刷新不受开关限制。</p><div id="embyForm"></div><div class="btn-group"><button class="btn secondary" onclick="saveConfigFromForm()">保存 Emby 配置</button><button class="btn" onclick="runTask('/api/tasks/emby-refresh',{})">刷新 Emby 媒体库</button></div></div></div>
-
+      <div id="page-organize" class="page">
+        <h1 class="section-heading">网盘整理</h1><p class="hint">只整理网盘文件；无番号保留原名，按原文件主名建立目录。</p>
+        <div class="workspace-grid"><div class="card" id="organizeForm"></div><div class="card" id="rulesForm"></div></div>
+        <div class="actionbar"><button class="btn secondary" onclick="saveConfigFromForm()">保存整理配置</button><div class="btn-group"><button class="btn secondary" onclick="runTask('/api/tasks/organize',{dry_run:true})">整理预览</button><button class="btn" onclick="runTask('/api/tasks/organize',{dry_run:false})">执行网盘整理</button></div></div>
+      </div>
+      <div id="page-strm" class="page">
+        <h1 class="section-heading">STRM 生成</h1><div class="workspace-grid"><div class="card" id="localForm"></div><div class="card"><h2>自动同步</h2><p class="hint">定期同步整理目录，自动任务与手动任务共用互斥锁。</p><div class="form-grid"><div class="form-group"><label>自动任务总开关</label><select id="cfgAuto"><option value="false">关闭</option><option value="true">开启</option></select></div><div class="form-group"><label>TTD 定时同步</label><select id="cfgAutoSync"><option value="false">关闭</option><option value="true">开启</option></select></div><div class="form-group"><label>同步间隔（分钟）</label><input id="cfgSyncMin" type="number" min="5" max="1440"></div></div><p id="inventory" class="hint">读取本地统计…</p><button class="btn secondary" onclick="loadInventory()">刷新本地数量</button></div></div>
+        <div class="actionbar"><button class="btn secondary" onclick="saveConfigFromForm()">保存 STRM 配置</button><div class="btn-group"><button class="btn secondary" onclick="runTask('/api/tasks/ttd-sync',{mode:'configured'})">触发 TTD 已配置任务</button><button class="btn" onclick="runTask('/api/tasks/ttd-sync',{mode:'organized'})">生成 STRM（TTD）</button></div></div>
+      </div>
+      <div id="page-scrape" class="page">
+        <h1 class="section-heading">STRM 刮削</h1><div class="workspace-grid">
+        <div class="card"><h2>有番号 · 元数据刮削</h2><p class="hint">增量保留已有完整 NFO 与海报；全量重新刮削有番号媒体。</p><div id="scraperForm"></div><div class="form-grid"><div class="form-group"><label>自动增量监控</label><select id="cfgAutoScrape"><option value="false">关闭</option><option value="true">开启</option></select></div><div class="form-group"><label>扫描间隔（分钟）</label><input id="cfgScrapeMin" type="number" min="1" max="1440"></div></div><p class="hint">需开启 STRM 生成页的自动任务总开关。</p><div class="btn-group"><button class="btn" onclick="runTask('/api/tasks/scrape',{incremental:true,scope:'coded'})">增量刮削</button><button class="btn secondary" onclick="runTask('/api/tasks/scrape',{incremental:false,scope:'coded'})">全量刮削</button></div></div>
+        <div class="card"><h2>无番号 · 手动生成</h2><p class="hint">根据 STRM 对应的网盘文件 ID 获取临时直链，从原视频提取海报并生成同名基础 NFO；失败再尝试 TTD 播放链接。仅处理无番号，不覆盖现有文件。</p><button class="btn" onclick="runTask('/api/tasks/uncoded',{overwrite:false})">提取无番号海报与 NFO</button><details><summary>独立工具（所有 STRM）</summary><div class="btn-group"><button class="btn secondary" onclick="runTask('/api/tasks/posters',{overwrite:false})">提取缺失海报</button><button class="btn secondary" onclick="runTask('/api/tasks/nfo',{overwrite:false})">生成缺失 NFO</button></div></details></div>
+        </div><div class="actionbar"><button class="btn secondary" onclick="saveConfigFromForm()">保存刮削配置</button></div>
+      </div>
+      <div id="page-emby" class="page">
+        <h1 class="section-heading">Emby 联动</h1><div class="workspace-grid"><div class="card" id="embyForm"></div><div class="card"><h2>媒体库与挂载校验</h2><p class="hint">AVmedia-nfo、TTD 和 Emby 必须共享同一宿主机媒体目录，容器内部路径可不同。</p><p id="embyMapping" class="hint">等待连接检查</p><button class="btn secondary" onclick="refreshDashboard(true)">检查媒体库映射</button></div></div><div class="actionbar"><button class="btn secondary" onclick="saveConfigFromForm()">保存 Emby 配置</button><button class="btn" onclick="runTask('/api/tasks/emby-refresh',{})">刷新 Emby 媒体库</button></div>
+      </div>
       <!-- Auth -->
-      <div id="page-auth" class="page">
+      <div id="authSettings" hidden>
         <div class="card"><h2>当前光鸭账号</h2><p id="gyProfile" class="hint">尚未验证账号</p><button class="btn secondary" onclick="refreshProfile()">刷新账号资料</button></div>
-        <div class="form-grid">
+        <details id="accountLogin"><summary>登录 / 切换光鸭账号</summary><div class="form-grid">
           <div class="card">
             <h2>扫码登录</h2>
             <p class="hint">请使用光鸭云盘 App 内置扫一扫功能扫描二维码。</p>
@@ -404,7 +442,7 @@
             <div class="form-group"><label>refresh_token</label><input id="manualRefresh" type="password" placeholder="支持自动续期" /></div>
           </div>
           <button class="btn secondary" onclick="saveManualToken()">保存</button>
-        </div>
+        </div></details>
       </div>
 
       <!-- Unknowns -->
@@ -422,8 +460,8 @@
       </div>
 
       <!-- Config -->
-      <div id="page-config" class="page">
-        <div class="card"><h2>光鸭网盘</h2><p class="hint">登录凭据通过光鸭登录页管理；客户端 ID 和默认手机号可在这里保存。</p>
+      <div id="page-config" class="page"><h1 class="section-heading">服务配置</h1><div class="workspace-grid"><div class="card" id="accountForm"></div><div class="card" id="connectionForm"></div></div>
+        <div class="card" id="gySettings"><h2>光鸭网盘</h2><p class="hint">登录凭据通过光鸭登录页管理；客户端 ID 和默认手机号可在这里保存。</p>
           <div class="form-grid">
             <div class="form-group"><label>客户端 ID</label><input id="cfgGyClient"></div>
             <div class="form-group"><label>默认手机号</label><input id="cfgGyPhone"></div>
@@ -434,11 +472,11 @@
           <button class="btn secondary" onclick="openPicker('sources')">选择 / 添加源目录</button>
           <div class="form-group"><label>整理目标目录</label><input id="cfgTarget"></div>
           <button class="btn secondary" onclick="openPicker('target')">选择整理目录</button>
-          <div class="form-grid"><div class="form-group"><label>整理预览模式</label><select id="cfgDry"><option value="true">开启</option><option value="false">关闭</option></select></div>
+        </div><div id="rulesSettings"><h2>整理规则</h2><div class="form-grid"><div class="form-group"><label>整理预览模式</label><select id="cfgDry"><option value="true">开启</option><option value="false">关闭</option></select></div>
           <div class="form-group"><label>最小视频大小 (MB)</label><input id="cfgMinSize" type="number" min="0"></div>
           <div class="form-group"><label>小文件过滤（移入回收站）</label><select id="cfgSmall"><option value="false">关闭</option><option value="true">开启</option></select></div>
           <div class="form-group"><label>番号重命名</label><select id="cfgRename"><option value="true">开启</option><option value="false">关闭</option></select></div>
-          <div class="form-group"><label>分类归档</label><select id="cfgFolders"><option value="true">开启</option><option value="false">关闭</option></select></div>
+          <div class="form-group"><label>清理空源子目录</label><select id="cfgCleanup"><option value="true">开启（仅回收站）</option><option value="false">关闭</option></select></div><div class="form-group"><label>分类归档</label><select id="cfgFolders"><option value="true">开启</option><option value="false">关闭</option></select></div>
           <div class="form-group"><label>有番号整理目录模板</label><input id="cfgCodedDir" list="codedTemplates"><datalist id="codedTemplates"><option value="有番号/{code}"><option value="有番号/{maker}/{code}"><option value="有番号/{actor}/{code}"></datalist></div></div>
         </div>
         <div class="card" id="localSettings"><h2>共享 STRM 媒体库</h2><p class="hint">选择容器内已挂载的目录，不是 NAS 宿主机路径。TTD 输出与本地扫描共用此目录。</p>
@@ -456,7 +494,7 @@
         </div><button class="btn secondary" onclick="testService('ttd')">保存并测试 TTD</button></div>
         <div class="card" id="embySettings"><h2>Emby 配置</h2><div class="form-grid">
           <div class="form-group"><label>服务地址</label><input id="cfgEmbyUrl" type="url"></div>
-          <div class="form-group"><label>API Key</label><input id="cfgEmbyKey" type="password" autocomplete="off"></div>
+          <div class="form-group"><label>API Key</label><input id="cfgEmbyKey" type="password" autocomplete="off"></div><div class="form-group"><label>Emby 容器媒体根路径</label><input id="cfgEmbyPath"></div>
           <div class="form-group"><label>刮削后刷新媒体库</label><select id="cfgEmbyEnabled"><option value="true">开启</option><option value="false">关闭</option></select></div>
           <div class="form-group"><label>媒体库 ID（留空刷新全部）</label><input id="cfgEmbyLibrary" list="embyLibraries"><datalist id="embyLibraries"></datalist></div>
         </div><button class="btn secondary" onclick="testService('emby')">保存并测试 / 获取媒体库</button></div>
@@ -496,7 +534,7 @@
       dashboard: '总览', organize:'网盘整理',strm:'STRM 生成',scrape:'STRM 刮削',emby:'Emby 联动',
       auth: '光鸭登录',
       unknowns: '待完善',
-      config: '配置',
+      config: '服务配置',
       logs: '日志'
     };
 
@@ -518,10 +556,11 @@
       document.querySelector(`.nav-item[data-page="${name}"]`).classList.add('active');
       document.getElementById('pageTitle').textContent = titles[name];
       if (name === 'unknowns') loadUnknowns();
-      if (['dashboard','organize','strm','scrape','emby'].includes(name)) document.getElementById('page-'+name).append(document.getElementById('sharedProgress'));
+      if (['dashboard','organize','strm','scrape','emby'].includes(name)) {document.getElementById('page-'+name).append(document.getElementById('sharedProgress')); el('progressPhase').textContent='读取任务状态…'; el('progressItems').replaceChildren(); el('taskResult').style.display='none'; refreshTask();}
       if (['config','organize','strm','scrape','emby'].includes(name) && !currentCfg) loadConfig();
       if (name === 'strm') loadInventory();
-      if (name === 'auth') refreshProfile();
+      if (name === 'config') refreshProfile();
+      if (name === 'dashboard' || name === 'emby') refreshDashboard();
       if (name === 'logs') loadLogs();
     }
 
@@ -562,6 +601,7 @@
         }
 
         const ttd = document.getElementById('ttdStatus');
+        document.getElementById('svcTtd').textContent = s.tgtodrive.reachable ? '在线' : '离线'; document.getElementById('svcTtd').dataset.ok=String(s.tgtodrive.reachable);
         if (s.tgtodrive.reachable) {
           ttd.className = 'status-pill ok';
           ttd.innerHTML = '<div class="dot"></div>TTD 在线';
@@ -702,13 +742,13 @@
       cfgGyClient: ['guangya','client_id'], cfgGyPhone: ['guangya','phone_number'],
       cfgTarget: ['organize','target_root_dir'], cfgDry: ['organize','dry_run','bool'],
       cfgMinSize: ['organize','min_video_size_mb','number'], cfgStrm: ['scraper','strm_library_dir'],
-      cfgSmall:['organize','enable_small_file_filter','bool'],cfgRename:['organize','enable_rename','bool'],cfgFolders:['organize','organize_folders','bool'],cfgCodedDir:['organize','coded_dir_template'],cfgLocalOrganize:['scraper','organize_loose_strm','bool'],
+      cfgCleanup:['organize','cleanup_empty_source_dirs','bool'],cfgSmall:['organize','enable_small_file_filter','bool'],cfgRename:['organize','enable_rename','bool'],cfgFolders:['organize','organize_folders','bool'],cfgCodedDir:['organize','coded_dir_template'],cfgLocalOrganize:['scraper','organize_loose_strm','bool'],
       cfgTtdUrl: ['tgtodrive','base_url'], cfgTtdUser: ['tgtodrive','web_username'],
       cfgTtdPassword: ['tgtodrive','web_password'], cfgTtdToken: ['tgtodrive','openapi_token'],
       cfgTtdStrm: ['tgtodrive','container_strm_dir'], cfgTtdSource: ['tgtodrive','strm_source_name'], cfgTtdRewrite: ['tgtodrive','play_url_host_rewrite'],
       cfgEmbyUrl: ['emby','server_url'], cfgEmbyKey: ['emby','api_key'],
-      cfgEmbyEnabled: ['emby','enabled','bool'], cfgEmbyLibrary: ['emby','library_id'],
-      cfgWorkers: ['scraper','max_workers','number'], cfgProxy: ['scraper','proxy']
+      cfgEmbyPath:['emby','media_path'],cfgEmbyEnabled: ['emby','enabled','bool'], cfgEmbyLibrary: ['emby','library_id'],
+      cfgAuto:['schedule','enable_scheduler','bool'],cfgAutoSync:['schedule','auto_strm_sync','bool'],cfgAutoScrape:['schedule','auto_scrape','bool'],cfgSyncMin:['schedule','sync_interval_min','number'],cfgScrapeMin:['schedule','scrape_interval_min','number'],cfgWorkers: ['scraper','max_workers','number'], cfgProxy: ['scraper','proxy']
     };
     const el = id => document.getElementById(id);
     async function refreshProfile() {
@@ -827,12 +867,14 @@
       if (refreshingTask) return;
       refreshingTask = true;
       try {
-        const s = await api('/api/tasks/progress');
+        const pageName=document.querySelector('.page.active')?.id?.slice(5) || 'dashboard';
+        const s = await api('/api/tasks/progress?workspace='+encodeURIComponent(pageName));
+        if (document.querySelector('.page.active')?.id !== 'page-'+pageName) return;
         renderProgress(s.progress);
         if (!s.task.running && document.getElementById('page-strm').classList.contains('active') && lastInventoryTask !== s.task.last_result?.task) {lastInventoryTask=s.task.last_result?.task;loadInventory();}
-        el('taskStatus').style.display = s.task.running ? 'flex' : 'none';
-        el('taskStatusText').textContent = '正在执行：' + s.task.current_task;
-        document.querySelectorAll('button[onclick^="runTask"]').forEach(b => b.disabled = s.task.running);
+        el('taskStatus').style.display = s.busy ? 'flex' : 'none';
+        el('taskStatusText').textContent = (s.task.running ? '正在执行：' : '其他模块正在执行：') + s.active_task;
+        document.querySelectorAll('button[onclick^="runTask"]').forEach(b => b.disabled = s.busy);
         const tr = el('taskResult'), lr = s.task.last_result;
         tr.style.display = lr ? 'block' : 'none';
         tr.textContent = lr ? (lr.ok ? (s.progress.state === 'submitted' ? '外部请求已提交，未确认完成' : '任务结束') : '任务存在错误') + '\n' + (lr.data ? JSON.stringify(lr.data,null,2) : (lr.error || '')) : '';
@@ -867,11 +909,32 @@
         el('inventory').textContent = inv.exists ? '本地目录：'+inv.path+' · STRM '+inv.strm+' · NFO '+inv.nfo+' · 有海报 '+inv.poster : '目录不存在：'+inv.path;
       } catch(e) {el('inventory').textContent=e.message;}
     }
-    for(const [section,holder] of [['organizeSettings','organizeForm'],['ttdSettings','ttdForm'],['localSettings','localForm'],['scraperSettings','scraperForm'],['embySettings','embyForm']]) el(holder).append(el(section));
+    for(const [section,holder] of [['authSettings','accountForm'],['gySettings','accountForm'],['ttdSettings','connectionForm'],['organizeSettings','organizeForm'],['rulesSettings','rulesForm'],['localSettings','localForm'],['scraperSettings','scraperForm'],['embySettings','embyForm']]) el(holder).append(el(section));
+    el('authSettings').hidden=false;
+    let dashboardLoading = false;
+    async function refreshDashboard(save=false) {
+      if (dashboardLoading) return;
+      dashboardLoading=true;
+      try {
+        if(save && !await saveConfigFromForm()) return;
+        const d=await api('/api/dashboard');
+        el('dashboardTime').textContent='更新 '+d.time;
+        el('svcCloud').textContent=d.cloud.ok?'在线':'未验证';el('svcCloud').dataset.ok=String(d.cloud.ok);
+        el('cloudSummary').textContent=(d.cloud.nickname||'未登录')+(d.cloud.root_entries===null?'':' · 根目录 '+d.cloud.root_entries+' 项');
+        el('svcEmby').textContent=d.emby.authorized?'在线':d.emby.reachable?'未授权':'未连接';el('svcEmby').dataset.ok=String(d.emby.authorized);
+        el('embySummary').textContent=d.emby.mapping===true?'媒体路径匹配':d.emby.mapping===false?'媒体路径不匹配':'媒体路径待核对';
+        el('stEmby').textContent=d.emby.movies??'—';
+        el('stStrm').textContent=d.local.exists?d.local.strm:'—';
+        el('embyMapping').textContent='本地：'+d.local.path+'；Emby 库：'+(d.emby.libraries.map(x=>x.name+' '+x.locations.join(', ')).join('；')||'未获取')+'；'+el('embySummary').textContent+'（路径匹配不代表实际共享挂载已验证）';
+        el('scheduleSummary').textContent=['sync','scrape'].map((key,i)=>{const v=d.scheduler[key];return (i?'增量刮削':'TTD 同步')+'：'+(v?.enabled?'下次约 '+v.next_in_seconds+' 秒':'关闭')}).join(' · ');
+      } catch(e) {el('dashboardTime').textContent='状态查询失败';}
+      finally {dashboardLoading=false;}
+    }
     // Init
     refreshStatus();
     setInterval(refreshStatus, 8000);
-    refreshTask(); loadLogs();
+    refreshTask(); loadLogs(); refreshDashboard();
+    setInterval(()=>{if(el('page-dashboard').classList.contains('active')||el('page-emby').classList.contains('active'))refreshDashboard();},30000);
     setInterval(() => {refreshTask();loadLogs();}, 2000);
   </script>
 </body>

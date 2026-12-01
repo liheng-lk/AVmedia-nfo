@@ -91,6 +91,16 @@ class StateDatabase:
                 );
                 """
             )
+            # Forward-compatible migration for databases created before metadata validation.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(organize_manifest)").fetchall()}
+            migrations = [
+                ("candidate_code", "TEXT DEFAULT ''"),
+                ("metadata_status", "TEXT DEFAULT 'unverified'"),
+                ("metadata_title", "TEXT DEFAULT ''"),
+            ]
+            for column, definition in migrations:
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE organize_manifest ADD COLUMN {column} {definition}")
 
     def next_unknown_seq(self, date_str: str) -> int:
         """Atomically allocate next sequential number (1, 2, ...) for 未知-YYYYMMDD-NNN."""
@@ -119,14 +129,18 @@ class StateDatabase:
         code: str = "",
         has_chinese_sub: bool = False,
         size_bytes: int = 0,
+        candidate_code: str = "",
+        metadata_status: str = "unverified",
+        metadata_title: str = "",
     ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO organize_manifest (
                     file_id, original_name, new_name, folder_name, target_rel_dir,
-                    code, has_chinese_sub, size_bytes, organized_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    code, has_chinese_sub, size_bytes, organized_at,
+                    candidate_code, metadata_status, metadata_title
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(file_id) DO UPDATE SET
                     original_name = excluded.original_name,
                     new_name = excluded.new_name,
@@ -135,7 +149,10 @@ class StateDatabase:
                     code = excluded.code,
                     has_chinese_sub = excluded.has_chinese_sub,
                     size_bytes = excluded.size_bytes,
-                    organized_at = excluded.organized_at
+                    organized_at = excluded.organized_at,
+                    candidate_code = excluded.candidate_code,
+                    metadata_status = excluded.metadata_status,
+                    metadata_title = excluded.metadata_title
                 """,
                 (
                     str(file_id),
@@ -147,6 +164,9 @@ class StateDatabase:
                     1 if has_chinese_sub else 0,
                     size_bytes,
                     _now_iso(),
+                    candidate_code,
+                    metadata_status,
+                    metadata_title,
                 ),
             )
 

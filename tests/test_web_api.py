@@ -19,15 +19,23 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
 
     cfg_path = tmp_path / "config.yaml"
     save_config(cfg, cfg_path)
+    assert cfg_path.exists()
+    assert not list(tmp_path.glob(".config.yaml.*.tmp"))
+    assert cfg_path.stat().st_mode & 0o777 == 0o600
 
     app = create_web_app(cfg_path)
     client = TestClient(app)
 
     # Public health & HTML UI
     assert client.get("/api/health").status_code == 200
+    ready = client.get("/api/ready")
+    assert ready.status_code == 200
+    assert ready.json()["status"] == "ready"
     html_resp = client.get("/")
     assert html_resp.status_code == 200
-    assert "AVmedia-nfo · 控制台" in html_resp.text
+    assert "AVmedia Studio" in html_resp.text
+    assert "媒体整理工作台" in html_resp.text
+    assert all(zone in html_resp.text for zone in ("input-zone", "process-zone", "output-zone"))
 
     # Protected API rejects missing token
     assert client.get("/api/status").status_code == 401
@@ -45,6 +53,9 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
     )
     assert tk_resp.status_code == 200
     assert client.get("/api/status", headers=headers).json()["guangya"]["configured"] is True
+
+    # Workflow execution requires explicit preview confirmation.
+    assert client.post("/api/tasks/pipeline", headers=headers, json={}).status_code == 400
 
     # Config read & update roundtrip
     read_cfg = client.get("/api/config", headers=headers).json()
@@ -108,6 +119,7 @@ def test_ui_settings_override_compose_integration_defaults(tmp_path, monkeypatch
     monkeypatch.setenv("AVMEDIA_STRM_DIR", "/media/default")
     monkeypatch.setenv("AVMEDIA_EMBY_URL", "http://compose:8096")
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     path = tmp_path / "config.yaml"
     save_config(cfg, path)
@@ -133,6 +145,7 @@ def test_directory_browsers_are_authenticated_and_list_only_folders(tmp_path, mo
     from types import SimpleNamespace
     import avmedia.web.app as web
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     root = tmp_path / "media"
     root.mkdir()
@@ -140,6 +153,7 @@ def test_directory_browsers_are_authenticated_and_list_only_folders(tmp_path, mo
     (root / "file.strm").touch()
     (root / "escape").symlink_to(tmp_path, target_is_directory=True)
     cfg.scraper.strm_library_dir = str(root)
+    cfg.scraper.final_media_dir = str(root)
     path = tmp_path / "config.yaml"
     save_config(cfg, path)
 
@@ -170,6 +184,7 @@ def test_profile_nested_fields_and_emby_test(tmp_path, monkeypatch):
     import avmedia.web.app as web
     from avmedia.guangya.auth import GuangyaAuthenticator
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     cfg.guangya.auth_file = str(tmp_path / "auth.json")
     cfg.guangya.access_token = "fake"
@@ -213,6 +228,7 @@ def test_ttd_connection_checks_real_http_response_without_minting_token():
 def test_qr_poll_reuses_device_identity(tmp_path, monkeypatch):
     from avmedia.guangya.auth import GuangyaAuthenticator
     cfg = AppConfig()
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
     cfg.schedule.web_access_token = "test-token"
     cfg.guangya.auth_file = str(tmp_path / "auth.json")
     path = tmp_path / "config.yaml"
@@ -242,6 +258,7 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     root = tmp_path / "media"
     root.mkdir()
     cfg.scraper.strm_library_dir = str(root)
+    cfg.scraper.final_media_dir = str(root)
     source = root / "旅行记录.strm"
     source.write_text("http://localhost/example", encoding="utf-8")
     path = tmp_path / "config.yaml"
@@ -260,6 +277,16 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     assert data["progress"]["active"] == []
     assert any(item.get("file") == str(source) for item in data["progress"]["items"])
     assert source.with_suffix(".nfo").exists()
+    history = client.get("/api/tasks/history", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["items"][0]["task_id"] == data["task"]["task_id"]
+    detail = client.get("/api/tasks/history/" + data["task"]["task_id"], headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "succeeded"
+    assert detail.json()["events"]
+    assert any(event["type"] == "phase" for event in detail.json()["events"])
+    assert detail.json()["steps"][0]["step_key"] == "output_nfo"
+    assert detail.json()["steps"][0]["status"] == "succeeded"
 
 
 def test_ttd_organized_sync_does_not_fallback_and_emby_refresh(tmp_path, monkeypatch):
@@ -331,3 +358,73 @@ def test_ttd_manual_folder_sync_confirms_only_successful_completion():
             result = client.trigger_strm_sync(folder_ids=["123459"],wait=True)
     assert result["triggered"] and result["confirmed"]
     assert requests == [("POST","/api/manual-strm-sync/run"),("GET","/api/manual-strm-groups")]
+
+
+def test_incremental_scheduler_defaults_off_and_respects_interval(tmp_path):
+    cfg = AppConfig()
+    cfg.schedule.web_password = "scheduler-test-password"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    cfg.schedule.enable_scheduler = True
+    cfg.schedule.auto_pipeline = True
+    cfg.schedule.pipeline_interval_min = 30
+    cfg_path = tmp_path / "scheduler.yaml"
+    save_config(cfg, cfg_path)
+    app = create_web_app(cfg_path)
+    first = app.state.scheduler_tick(0)
+    assert first["pipeline"]["enabled"] is True
+    assert first["pipeline"]["next_in_seconds"] == 1800
+    second = app.state.scheduler_tick(1799)
+    assert second["pipeline"]["next_in_seconds"] == 1
+    cfg.schedule.auto_pipeline = False
+    save_config(cfg, cfg_path)
+    disabled = app.state.scheduler_tick(1800)
+    assert disabled["pipeline"]["enabled"] is False
+
+
+def test_load_config_migrates_legacy_single_media_path_without_changing_emby_root(tmp_path):
+    from avmedia.config import load_config
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "ui_managed_settings: true\n"
+        "scraper:\n  strm_library_dir: /media/adult\n"
+        "tgtodrive:\n  strm_output_dir: /media/adult\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.scraper.strm_library_dir == "/media/strm"
+    assert cfg.tgtodrive.strm_output_dir == "/media/strm"
+    assert cfg.scraper.final_media_dir == "/media/adult"
+    assert cfg.mdcz.media_root == "/media/adult"
+    assert cfg.emby.media_path == "/media/adult"
+    persisted = load_config(path)
+    assert persisted.scraper.strm_library_dir == "/media/strm"
+
+
+def test_resume_endpoint_blocks_unconfirmed_remote_task(tmp_path):
+    from fastapi.testclient import TestClient
+    from avmedia.utils.task_store import TaskRunStore
+
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "resume-test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "resume-state.db")
+    cfg.guangya.auth_file = str(tmp_path / "auth.json")
+    config_path = tmp_path / "config.yaml"
+    save_config(cfg, config_path)
+
+    store = TaskRunStore(cfg.schedule.state_db_path)
+    store.create("pending-run", "TTD 同步", "strm", task_type="ttd_sync", payload={"mode": "organized"})
+    store.plan_step("pending-run", "ttd_sync", "TTD 同步", inputs={"mode": "organized"})
+    store.start_step("pending-run", "ttd_sync")
+    store.finish_step(
+        "pending-run", "ttd_sync", "awaiting_confirmation",
+        result={"triggered": True, "confirmed": False, "task_id": "remote-1"},
+    )
+    store.finish("pending-run", "awaiting_confirmation")
+
+    client = TestClient(create_web_app(config_path))
+    response = client.post(
+        "/api/tasks/history/pending-run/resume",
+        headers={"X-Access-Token": "resume-test-token"},
+    )
+    assert response.status_code == 409
+    assert "尚未核验" in response.json()["detail"]

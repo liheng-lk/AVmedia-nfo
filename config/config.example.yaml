@@ -2,9 +2,9 @@
 # AVmedia-nfo 核心配置文件模板 (复制为 config/config.yaml 后修改，首次启动会自动生成)
 # 核心约束：
 #   1. 阶段一只在光鸭云盘做目录与文件名整理，绝不在网盘生成 NFO 或海报
-#   2. 阶段二使用 TgtoDrive 生成本地 STRM 文件
-#   3. 阶段三只对本地 STRM 目录进行元数据刮削、海报生成与无番号 ffmpeg 关键帧截图
-#   4. 阶段四输出完美兼容 Emby「NFO 读取器优先」模式
+#   2. 阶段二使用 TgtoDrive 生成本地 STRM 中间文件
+#   3. 阶段三将 STRM 发布到独立最终媒体库，再由 MDCz / FFmpeg 完成元数据
+#   4. 元数据校验通过后才通知 Emby 刷新媒体库
 # ==============================================================================
 
 guangya:
@@ -49,12 +49,13 @@ organize:
   ad_keyword_max_size_mb: 300.0
 
   # 2) 番号识别与标准化重命名
+  verify_metadata_on_organize: true # 只有查到真实元数据才归入有番号；查询异常则保留原文件
   enable_rename: true
   fc2_prefix_style: "FC2"   # 可选 "FC2" (FC2-1234567) 或 "FC2-PPV" (FC2-PPV-1234567)
   coded_filename_template: "{code}{part}{sub}.{ext}"
   keep_chinese_sub_suffix: false
 
-  # 3) 网盘分类归档目录规则（TgtoDrive 同步此目录后即可 1:1 映射到本地 /media/adult）
+  # 3) 网盘分类归档目录规则（TgtoDrive 同步后先写入 /media/strm 中间库，再发布到最终 /media/adult）
   organize_folders: true
   coded_dir_template: "有番号/{code}"                 # 也可改为 "有番号/{maker}/{code}" 或 "有番号/{actor}/{code}"
   # 无番号视频固定按 无番号/原文件主名/ 归档（旧目录模板不再生效）。
@@ -87,13 +88,14 @@ tgtodrive:
   web_password: ""
   strm_source_name: "光鸭云盘"
   container_strm_dir: "/app/strm"
-  strm_output_dir: "/media/adult"
+  strm_output_dir: "/media/strm"
   borrow_guangya_token: true
   play_url_host_rewrite: "" # 如需容器内改写 STRM 播放域名，可填如 "http://127.0.0.1:12366"
 
 scraper:
   enabled: true
-  strm_library_dir: "/media/adult"
+  strm_library_dir: "/media/strm"
+  final_media_dir: "/media/adult"
   organize_loose_strm: true
   coded_subdir: "有番号"
   uncoded_subdir: "无番号"
@@ -141,11 +143,20 @@ scraper:
   unknown_default_plot: "未知"
   unknown_pending_tag: "待人工完善"
 
+mdcz:
+  enabled: false
+  base_url: "http://127.0.0.1:3838"
+  api_key: ""
+  media_root: "/media/adult"
+  timeout_sec: 21600
+  poll_interval_sec: 10
+
 emby:
   enabled: false
   server_url: "http://127.0.0.1:8096"
   api_key: ""
   library_id: ""
+  media_path: "/media/adult"
 
 schedule:
   enable_scheduler: false

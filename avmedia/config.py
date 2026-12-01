@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
@@ -76,6 +77,7 @@ class CloudOrganizeConfig(BaseModel):
     )
 
     # 番号重命名与分类目录规则
+    verify_metadata_on_organize: bool = Field(default=True, description="阶段一必须在线匹配到有效元数据才归入有番号；查询异常则保留原文件并报错")
     enable_rename: bool = Field(default=True, description="是否启用番号识别与标准化重命名")
     fc2_prefix_style: Literal["FC2", "FC2-PPV"] = Field(
         default="FC2", description="FC2 番号标准化格式：FC2-1234567 或 FC2-PPV-1234567"
@@ -90,6 +92,7 @@ class CloudOrganizeConfig(BaseModel):
     )
 
     # 目录归档结构
+    cleanup_empty_source_dirs: bool = Field(default=True, description='清理本次整理后为空的源子目录，保护源根目录')
     organize_folders: bool = Field(
         default=True, description="是否按规则自动创建网盘分类文件夹并移动文件"
     )
@@ -163,8 +166,8 @@ class TgtoDriveConfig(BaseModel):
         description="TgtoDrive 容器内挂载的 STRM 根目录（用于 POST /api/manual-strm-sync/run 直接按目录增量同步）",
     )
     strm_output_dir: str = Field(
-        default="/media/adult",
-        description="TgtoDrive 输出 STRM 的本地目录（与阶段三扫描目录共享挂载）",
+        default="/media/strm",
+        description="AVmedia 容器内的 STRM 中间目录（必须与 TTD 输出挂载同一宿主机目录）",
     )
     borrow_guangya_token: bool = Field(
         default=True,
@@ -184,8 +187,12 @@ class ScraperConfig(BaseModel):
 
     enabled: bool = Field(default=True, description="是否启用本地 STRM 刮削阶段")
     strm_library_dir: str = Field(
+        default="/media/strm",
+        description="TTD 生成的本地 STRM 中间库根目录（只存放 STRM，不作为 Emby 最终媒体库）",
+    )
+    final_media_dir: str = Field(
         default="/media/adult",
-        description="本地 STRM 媒体库根目录（输出 有番号/ 与 无番号/ 标准结构）",
+        description="阶段三处理完成后发布到的最终媒体库目录（默认沿用旧版 /media/adult，兼容现有 Emby 库）",
     )
     organize_loose_strm: bool = Field(
         default=True,
@@ -273,6 +280,16 @@ class ScraperConfig(BaseModel):
     )
 
 
+class MdcxConfig(BaseModel):
+    """MDCz metadata scraping service integration."""
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:3838"
+    api_key: str = ""
+    media_root: str = "/media/adult"
+    timeout_sec: int = Field(default=21600, ge=60, le=86400)
+    poll_interval_sec: int = Field(default=10, ge=2, le=120)
+
+
 class EmbyConfig(BaseModel):
     """阶段四：Emby 联动通知配置."""
 
@@ -280,12 +297,19 @@ class EmbyConfig(BaseModel):
     server_url: str = Field(default="http://127.0.0.1:8096", description="Emby 服务地址")
     api_key: str = Field(default="", description="Emby API Key（在 Emby 后台 → 高级 → API 密钥 创建）")
     library_id: str = Field(default="", description="可选：仅刷新指定媒体库 ID（留空则触发全局扫描）")
+    media_path: str = Field(default="/media/adult", description="Emby 容器对应最终媒体库根路径")
 
 
 class ScheduleConfig(BaseModel):
     """定时自动化任务与服务端口配置."""
 
-    enable_scheduler: bool = Field(default=False, description="是否开启后台定时流水线")
+    enable_scheduler: bool = Field(default=False, description="自动任务总开关")
+    auto_strm_sync: bool = False
+    sync_interval_min: int = Field(default=30, ge=5, le=1440)
+    auto_scrape: bool = False
+    scrape_interval_min: int = Field(default=10, ge=1, le=1440)
+    auto_pipeline: bool = False
+    pipeline_interval_min: int = Field(default=30, ge=5, le=1440)
     organize_cron: str = Field(default="0 */6 * * *", description="网盘整理 Cron 表达式（默认每 6 小时）")
     scrape_cron: str = Field(default="20 */2 * * *", description="本地 STRM 增量刮削 Cron 表达式（默认每 2 小时）")
     web_host: str = Field(default="0.0.0.0", description="Web 管理控制台监听地址")
@@ -307,6 +331,7 @@ class AppConfig(BaseModel):
     organize: CloudOrganizeConfig = Field(default_factory=CloudOrganizeConfig)
     tgtodrive: TgtoDriveConfig = Field(default_factory=TgtoDriveConfig)
     scraper: ScraperConfig = Field(default_factory=ScraperConfig)
+    mdcz: MdcxConfig = Field(default_factory=MdcxConfig)
     emby: EmbyConfig = Field(default_factory=EmbyConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
 
@@ -335,6 +360,20 @@ def load_config(config_path: Optional[str | Path] = None) -> AppConfig:
     else:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         cfg = AppConfig.model_validate(raw)
+
+    # Migrate the previous single-directory layout without moving existing Emby media.
+    # The old /media/adult remains the final library; TTD receives a new isolated staging mount.
+    legacy_strm = Path(cfg.scraper.strm_library_dir)
+    final_media = Path(cfg.scraper.final_media_dir)
+    migrated_legacy_layout = (
+        legacy_strm == Path("/media/adult")
+        and final_media == Path("/media/adult")
+    )
+    if migrated_legacy_layout:
+        cfg.scraper.strm_library_dir = "/media/strm"
+        cfg.tgtodrive.strm_output_dir = "/media/strm"
+        if path.exists():
+            save_config(cfg, path)
 
     # Allow convenient environment variable overrides in Docker
     if not cfg.ui_managed_settings:
@@ -371,5 +410,38 @@ def save_config(cfg: AppConfig, config_path: Optional[str | Path] = None) -> Pat
         sort_keys=False,
         default_flow_style=False,
     )
-    path.write_text(content, encoding="utf-8")
+    # Atomic replace prevents a crash or disk interruption from leaving a
+    # partially written YAML file that prevents the service from starting.
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+        text=True,
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temporary_path, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary_path, path)
+        try:
+            dir_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            # Some mounted filesystems do not support directory fsync.
+            pass
+    except Exception:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return path
