@@ -155,9 +155,18 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 status_code=409,
                 detail=f"已有任务正在运行中: {task_state.get('current_task')}",
             )
+
         task_id = secrets.token_hex(12)
+        workspace = (
+            "organize" if task_name.startswith("阶段一")
+            else "strm" if task_name.startswith("阶段二")
+            else "emby" if task_name.startswith("Emby")
+            else "dashboard" if task_name.startswith(("全流程", "增量媒体工作流"))
+            else "scrape"
+        )
         try:
-            except Exception as exc:
+            task_store.create(task_id, task_name, workspace)
+        except Exception as exc:
             task_lock.release()
             logger.exception("无法创建持久化任务记录")
             raise HTTPException(status_code=503, detail="任务存储不可用，未启动任务") from exc
@@ -167,44 +176,106 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             try:
                 task_store.append_event(task_id, event, data)
             except Exception:
-                # Progress persistence must not interrupt the media operation.
+                # Progress persistence must never interrupt file operations.
                 logger.exception("任务进度持久化失败: %s", task_id)
 
-        task_state["task_id"] = task_id
-        task_state["running"] = True
-        task_state["current_task"] = task_name
-        workspace = ("organize" if task_name.startswith("阶段一") else "strm" if task_name.startswith("阶段二") else "emby" if task_name.startswith("Emby") else "dashboard" if task_name.startswith(("全流程", "增量媒体工作流")) else "scrape")
-        task_state["workspace"] = workspace
-        task_state["last_result"] = None
+        task_state.update({
+            "task_id": task_id,
+            "running": True,
+            "current_task": task_name,
+            "workspace": workspace,
+            "last_result": None,
+        })
         progress.reset()
-        task_store.create(task_id, task_name, workspace)
         emit_progress("phase", phase="准备任务", detail=task_name)
         logger.info("[任务] 开始：%s", task_name)
 
         def _worker() -> None:
             try:
-                res = job_fn()
-                def has_errors(value):
-                    return isinstance(value, dict) and (bool(value.get("errors")) or value.get("triggered") is False or value.get("emby_refresh_failed") is True or value.get("emby_refreshed") is False and "ttd_sync" in value or any(has_errors(value.get(key)) for key in ("organize", "ttd_sync", "scrape", "mdcz", "uncoded")))
-                failed = has_errors(res)
-                task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": not failed, "data": res}
-                pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False or (res.get("mdcz") or {}).get("confirmed") is False)
-                task_store.finish(task_id, "failed" if failed else "awaiting_confirmation" if pending else "succeeded", result=task_state["last_result"])
-                emit_progress("finish", state="partial" if failed else "submitted" if pending else "finished", 
-                              detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
+                result = job_fn()
+
+                def has_errors(value: Any) -> bool:
+                    if not isinstance(value, dict):
+                        return False
+                    if (
+                        bool(value.get("errors"))
+                        or value.get("triggered") is False
+                        or value.get("emby_refresh_failed") is True
+                        or (value.get("emby_refreshed") is False and "ttd_sync" in value)
+                    ):
+                        return True
+                    return any(
+                        has_errors(value.get(key))
+                        for key in ("organize", "ttd_sync", "scrape", "mdcz", "uncoded")
+                    )
+
+                failed = has_errors(result)
+                pending = isinstance(result, dict) and (
+                    result.get("confirmed") is False
+                    or (result.get("ttd_sync") or {}).get("confirmed") is False
+                    or (result.get("mdcz") or {}).get("confirmed") is False
+                )
+                task_state["last_result"] = {
+                    "task": task_name,
+                    "task_id": task_id,
+                    "ok": not failed,
+                    "data": result,
+                }
+                terminal_status = (
+                    "failed" if failed
+                    else "awaiting_confirmation" if pending
+                    else "succeeded"
+                )
+                task_store.finish(task_id, terminal_status, result=task_state["last_result"])
+                emit_progress(
+                    "finish",
+                    state="partial" if failed else "submitted" if pending else "finished",
+                    detail=(
+                        "存在失败项，请查看详情" if failed
+                        else "请求已提交，外部任务尚未确认完成" if pending
+                        else "任务结束"
+                    ),
+                )
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.exception("后台任务 [%s] 执行失败", task_name)
-                task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": False, "error": str(exc)}
-                task_store.finish(task_id, "failed", result=task_state["last_result"], error=str(exc))
-                progress.emit("finish", state="error", detail=str(exc))
+                task_state["last_result"] = {
+                    "task": task_name,
+                    "task_id": task_id,
+                    "ok": False,
+                    "error": str(exc),
+                }
+                try:
+                    task_store.finish(
+                        task_id, "failed",
+                        result=task_state["last_result"],
+                        error=str(exc),
+                    )
+                except Exception:
+                    logger.exception("无法写入任务失败终态: %s", task_id)
+                emit_progress("finish", state="error", detail=str(exc))
             finally:
                 task_state["running"] = False
                 task_state["current_task"] = ""
-                workspace_history[workspace] = {"task": dict(task_state), "progress": progress.snapshot()}
+                workspace_history[workspace] = {
+                    "task": dict(task_state),
+                    "progress": progress.snapshot(),
+                }
                 task_lock.release()
 
-        Thread(target=_worker, daemon=True).start()
+        worker = Thread(target=_worker, name=f"avmedia-task-{task_id}", daemon=True)
+        try:
+            worker.start()
+        except Exception as exc:
+            task_state["running"] = False
+            task_state["current_task"] = ""
+            try:
+                task_store.finish(task_id, "failed", error=f"后台线程启动失败: {exc}")
+            except Exception:
+                logger.exception("无法记录线程启动失败: %s", task_id)
+            task_lock.release()
+            raise HTTPException(status_code=503, detail="后台任务启动失败") from exc
+
         return {"started": True, "task": task_name, "task_id": task_id}
 
     @app.get("/", response_class=HTMLResponse)
