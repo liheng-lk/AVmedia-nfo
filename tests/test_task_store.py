@@ -218,6 +218,7 @@ def test_resume_copies_checkpoints_and_preserves_successful_steps(tmp_path):
     old = store.get("old-run")
     assert old["task_type"] == "incremental"
     assert old["payload"] == {}
+    assert store.list(limit=1)[0]["can_resume"] is True
 
     store.create("new-run", "恢复：增量工作流", "dashboard", task_type="incremental", payload={})
     assert store.copy_resumable_steps("old-run", "new-run") == 2
@@ -237,6 +238,7 @@ def test_resume_refuses_unconfirmed_external_submission(tmp_path):
         result={"triggered": True, "confirmed": False, "task_id": "remote-1"},
     )
     store.finish("old-pending", "awaiting_confirmation")
+    assert store.list(limit=1)[0]["can_resume"] is False
     store.create("new-pending", "恢复外部任务", "strm", task_type="ttd_sync")
     try:
         store.copy_resumable_steps("old-pending", "new-pending")
