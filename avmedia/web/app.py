@@ -595,10 +595,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             uncoded_before = _branch_inventory(final_root, cfg.scraper.uncoded_subdir)
 
             if coded_before["strm"]:
-                # MDCz is a separate container; require its visible path to be
-                # the same mounted final-library path before submitting a task.
-                if Path(cfg.mdcz.media_root).resolve() != final_root:
-                    raise ValueError("MDCz 媒体库路径与最终媒体目录不一致；请将两容器映射到同一宿主机目录并使用一致的容器路径")
+                # MDCz may use a different in-container mount path; the operator
+                # maps it to the same host directory as AVmedia's final library.
+                if not Path(cfg.mdcz.media_root).is_absolute():
+                    raise ValueError("MDCz 最终媒体库路径必须是容器内绝对路径")
                 if not cfg.mdcz.enabled:
                     raise RuntimeError("最终媒体库存在有番号 STRM，但 MDCz 未启用")
                 if coded_before["missing_metadata"]:
@@ -643,8 +643,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             if out["final_inventory"]["missing_metadata"]:
                 raise RuntimeError("最终媒体库元数据完整性检查未通过，禁止触发 Emby")
             if out["final_inventory"]["strm"] and cfg.emby.enabled:
-                if Path(cfg.emby.media_path).resolve() != final_root:
-                    raise ValueError("Emby 媒体库路径与最终媒体目录不一致；请检查 Compose volumes 和 Emby 媒体库路径")
+                if not Path(cfg.emby.media_path).is_absolute():
+                    raise ValueError("Emby 媒体库路径必须是 Emby 容器内绝对路径")
                 emby_state = _emby_info(cfg)
                 if not emby_state.get("authorized") or emby_state.get("mapping") is not True:
                     raise RuntimeError("Emby 未授权或媒体库路径映射未确认；请检查 Emby 媒体库位置是否指向最终媒体目录")

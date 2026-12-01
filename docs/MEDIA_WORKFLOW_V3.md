@@ -33,7 +33,7 @@ AVmedia 是一个媒体处理工作台，不是多个独立工具页面的集合
 
 ## 配置原则
 
-用户只需要配置光鸭、TTD、MDCz、共享媒体目录和 Emby。容器内部路径可以不同，但必须显式配置 AVmedia、TTD、MDCz、Emby 各自看到的路径。部署模板可提供 MDCz 可选服务，默认不擅自启动或自动刮削。
+用户只需要配置光鸭、TTD、MDCz、共享媒体目录和 Emby。容器内部路径可以不同；必须将 AVmedia 最终库、MDCz 库和 Emby 库映射到同一宿主机媒体目录，并分别配置各容器内路径。Emby API 可核对库目录配置，但不能单靠 API 证明 Docker bind mount 的宿主机来源，需按 Compose volumes 人工核对。部署模板可提供 MDCz 可选服务，默认不擅自启动或自动刮削。
 
 ## 安全与可恢复性
 
