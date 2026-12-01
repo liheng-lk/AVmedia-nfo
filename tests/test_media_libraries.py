@@ -111,6 +111,7 @@ def test_apply_media_library_maps_runtime_config_without_conflating_container_pa
     assert cfg.mdcz.media_root == "/mnt/movies"
     assert cfg.emby.media_path == "/data/library"
     assert cfg.active_media_library_id == "library-1"
+    assert cfg.ui_managed_settings is True
 
 
 def test_rejects_cloud_source_archive_overlap():
