@@ -278,13 +278,13 @@ class TaskRunStore:
             target = conn.execute("SELECT status FROM task_runs WHERE task_id=?", (str(target_task_id),)).fetchone()
             if source is None or target is None:
                 raise KeyError("原任务或新任务不存在")
+            rows = conn.execute("SELECT * FROM task_steps WHERE task_id=? ORDER BY step_id", (str(source_task_id),)).fetchall()
+            if any(row["status"] == "awaiting_confirmation" for row in rows):
+                raise ValueError("存在尚未核验的外部任务，禁止恢复以免重复提交")
             if source["status"] not in {"failed", "interrupted"}:
                 raise ValueError("只有失败或中断任务允许恢复")
             if target["status"] != "running":
                 raise ValueError("恢复目标任务不在运行状态")
-            rows = conn.execute("SELECT * FROM task_steps WHERE task_id=? ORDER BY step_id", (str(source_task_id),)).fetchall()
-            if any(row["status"] == "awaiting_confirmation" for row in rows):
-                raise ValueError("存在尚未核验的外部任务，禁止恢复以免重复提交")
             copied = 0
             for row in rows:
                 status = "interrupted" if row["status"] == "running" else row["status"]
