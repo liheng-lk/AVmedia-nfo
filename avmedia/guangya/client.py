@@ -345,7 +345,7 @@ class GuangyaCloudService:
                         created_id = entry.file_id
                         break
             if not created_id:
-                raise RuntimeError(f"创建光鸭云盘目录失败 '{seg}': {resp}")
+                raise RuntimeError(f"创建光鸭云盘目录失败: {seg}")
 
             self._dir_cache[cache_key] = created_id
             current_id = created_id
@@ -375,11 +375,11 @@ class GuangyaCloudService:
                 if status in (2, "2", "completed", "success"):
                     return
                 if status in (3, 4, "3", "4", "failed", "error"):
-                    raise RuntimeError(f"光鸭后台文件操作任务失败 (taskId={task_id}): {st_resp}")
+                    raise RuntimeError(f"光鸭后台文件操作任务失败 (taskId={task_id})")
             except RuntimeError:
                 raise
             except Exception as exc:
-                logger.debug("轮询光鸭任务状态异常 (taskId=%s): %s", task_id, exc)
+                logger.debug("轮询光鸭任务状态异常 (taskId=%s): %s", task_id, type(exc).__name__)
         raise TimeoutError(f"光鸭文件操作未确认完成 (taskId={task_id})")
 
     def move_files(self, file_ids: List[str], target_parent_id: str) -> Dict[str, Any]:
@@ -406,5 +406,5 @@ class GuangyaCloudService:
         resp = self._call_with_retry(self.sdk.download_url, file_id=str(file_id))
         url = _extract_download_url(resp)
         if not url:
-            raise RuntimeError(f"未能获取到光鸭文件 {file_id} 的下载直链: {resp}")
+            raise RuntimeError(f"未能获取到光鸭文件 {file_id} 的下载直链")
         return url
