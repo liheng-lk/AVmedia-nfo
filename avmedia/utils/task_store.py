@@ -65,6 +65,8 @@ class TaskRunStore:
     """SQLite-backed task history with bounded, sanitized progress events."""
 
     TERMINAL = {"succeeded", "failed", "awaiting_confirmation", "interrupted", "cancelled"}
+    MAX_TASK_HISTORY = 500
+    MAX_EVENTS_PER_TASK = 2000
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -198,6 +200,29 @@ class TaskRunStore:
                 VALUES (?, ?, ?, 'running', ?, ?)
                 """,
                 (str(task_id), str(task_name)[:200], str(workspace)[:80], _now(), os.getpid()),
+            )
+            # Bound database growth while retaining the newest task records.
+            conn.execute(
+                """
+                DELETE FROM task_events
+                WHERE task_id IN (
+                    SELECT task_id FROM task_runs
+                    ORDER BY started_at DESC, rowid DESC
+                    LIMIT -1 OFFSET ?
+                )
+                """,
+                (self.MAX_TASK_HISTORY,),
+            )
+            conn.execute(
+                """
+                DELETE FROM task_runs
+                WHERE task_id IN (
+                    SELECT task_id FROM task_runs
+                    ORDER BY started_at DESC, rowid DESC
+                    LIMIT -1 OFFSET ?
+                )
+                """,
+                (self.MAX_TASK_HISTORY,),
             )
 
     def append_event(self, task_id: str, event_type: str, payload: Any = None) -> None:
