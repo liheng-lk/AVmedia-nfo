@@ -113,6 +113,11 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                     "local":{"exists":True,"path":"/media/strm","strm":1240,"nfo":0,"poster":0},
                     "final":{"exists":True,"path":"/media/library","strm":1240,"nfo":1183,"poster":1170},
                     "scheduler":{"pipeline":{"enabled":False}},"time":"12:00:00"}))
+                page.route("**/api/tasks/history?limit=50", lambda route: route.fulfill(json={"items":[
+                    {"task_id":"old-run","task":"增量媒体工作流","workspace":"dashboard","status":"interrupted",
+                     "task_type":"incremental","started_at":"2026-12-01T10:00:00"}
+                ]}))
+                page.route("**/api/tasks/history/old-run/resume", lambda route: route.fulfill(json={"started":True,"task_id":"resumed-run"}))
                 page.evaluate("refreshDashboard()")
                 page.locator("#sourceDirs").fill("/待整理/示例")
                 page.locator("#targetDir").fill("/整理完成")
@@ -149,6 +154,14 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 page.screenshot(path=str(shots / "06-result-demo.png"), animations="disabled")
                 page.locator("#sourceDirs").fill("/另一个目录")
                 assert page.locator("#runBtn").is_disabled()
+
+                page.get_by_role("button", name="任务历史").click()
+                page.get_by_role("heading", name="任务历史", exact=True).wait_for()
+                assert page.get_by_role("button", name="从断点恢复").is_visible()
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.get_by_role("button", name="从断点恢复").click()
+                page.get_by_text("恢复任务已启动：resumed-run").wait_for(timeout=5000)
+                page.get_by_role("button", name="关闭").click()
 
                 page.get_by_role("button", name="查看日志").click()
                 page.get_by_role("heading", name="任务日志", exact=True).wait_for()
