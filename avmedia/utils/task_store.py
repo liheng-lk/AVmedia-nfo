@@ -484,6 +484,11 @@ class TaskRunStore:
             "finished_at": row["finished_at"],
             "error": row["error"],
             "task_type": row["task_type"] if "task_type" in row.keys() else "",
+            "can_resume": (
+                row["status"] in {"failed", "interrupted"}
+                and bool(row["task_type"] if "task_type" in row.keys() else "")
+                and not bool(row["has_pending_external"] if "has_pending_external" in row.keys() else False)
+            ),
         }
         if include_result:
             try:
@@ -499,7 +504,12 @@ class TaskRunStore:
             rows = conn.execute(
                 """
                 SELECT task_id, task_name, workspace, status, started_at,
-                       finished_at, error, result_json, task_type, payload_json
+                       finished_at, error, result_json, task_type, payload_json,
+                       EXISTS(
+                           SELECT 1 FROM task_steps
+                           WHERE task_steps.task_id=task_runs.task_id
+                             AND task_steps.status='awaiting_confirmation'
+                       ) AS has_pending_external
                 FROM task_runs ORDER BY started_at DESC LIMIT ? OFFSET ?
                 """,
                 (limit, offset),
