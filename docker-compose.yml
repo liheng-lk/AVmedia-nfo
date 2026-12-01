@@ -71,4 +71,4 @@ services:
       MDCZ_ADMIN_PASSWORD: "${MDCZ_ADMIN_PASSWORD:-}"
     volumes:
       - ./mdcz/data:/data
-      - ./media/adult:/media/adult
+      - ./media/library:/media/library

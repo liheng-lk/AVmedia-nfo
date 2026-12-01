@@ -175,7 +175,7 @@ def test_cloud_organizer_executes_cleanly_without_nfo_on_cloud(tmp_path: Path) -
         min_video_size_mb=100.0,
     )
 
-    report = CloudOrganizer(ocfg, cloud, db).run()
+    report = CloudOrganizer(ocfg, cloud, db, metadata_lookup=_metadata_lookup).run()
     assert report.errors == 0
     assert report.deleted_small == 1
     assert "101" in sdk.deleted_ids
@@ -231,7 +231,7 @@ def test_uncoded_same_stem_collision_never_moves_second_video(tmp_path: Path) ->
     cloud = _make_service(tmp_path, sdk)
     db = StateDatabase(tmp_path / "state.db")
     cfg = CloudOrganizeConfig(dry_run=False, source_dirs=["/待整理"], target_root_dir="/AV整理库")
-    report = CloudOrganizer(cfg, cloud, db).run()
+    report = CloudOrganizer(cfg, cloud, db, metadata_lookup=_metadata_lookup).run()
     assert report.organized_uncoded == 1
     assert report.errors == 1
     assert sdk.nodes["105"]["parentId"] == "100"
@@ -250,7 +250,7 @@ def test_cleanup_only_emptied_source_children(tmp_path):
     db=StateDatabase(tmp_path/"state.db")
     preview=CloudOrganizer(cfg,cloud,db,metadata_lookup=_metadata_lookup).run(dry_run=True)
     assert preview.deleted_empty_dirs==0 and not sdk.deleted_ids
-    result=CloudOrganizer(cfg,cloud,db).run()
+    result=CloudOrganizer(cfg,cloud,db,metadata_lookup=_metadata_lookup).run()
     assert result.deleted_empty_dirs==1
     assert "201" in sdk.deleted_ids
     assert "100" not in sdk.deleted_ids and "202" not in sdk.deleted_ids and "203" not in sdk.deleted_ids
