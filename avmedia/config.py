@@ -427,8 +427,7 @@ def save_config(cfg: AppConfig, config_path: Optional[str | Path] = None) -> Pat
         try:
             os.chmod(temporary_path, 0o600)
         except OSError:
-            logger = __import__("logging").getLogger(__name__)
-            logger.debug("无法收紧配置文件临时文件权限")
+            pass
         os.replace(temporary_path, path)
         try:
             dir_fd = os.open(str(path.parent), os.O_RDONLY)
