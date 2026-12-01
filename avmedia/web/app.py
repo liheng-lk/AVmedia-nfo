@@ -680,9 +680,19 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 if cfg.organize.verify_metadata_on_organize:
                     with MetadataAggregator(cfg.scraper) as metadata:
                         organizer = CloudOrganizer(cfg.organize, cloud, db, metadata_lookup=metadata.scrape_with_status)
-                        return organizer.run(dry_run=req.dry_run, progress=progress_callback).to_dict()
+                        return run_step(
+                            "organize", "网盘整理",
+                            lambda: organizer.run(dry_run=req.dry_run, progress=progress_callback).to_dict(),
+                            inputs={"dry_run": req.dry_run, "source_dir": cfg.organize.source_dir,
+                                    "target_root_dir": cfg.organize.target_root_dir},
+                        )
                 organizer = CloudOrganizer(cfg.organize, cloud, db)
-                return organizer.run(dry_run=req.dry_run, progress=progress_callback).to_dict()
+                return run_step(
+                    "organize", "网盘整理",
+                    lambda: organizer.run(dry_run=req.dry_run, progress=progress_callback).to_dict(),
+                    inputs={"dry_run": req.dry_run, "source_dir": cfg.organize.source_dir,
+                            "target_root_dir": cfg.organize.target_root_dir},
+                )
 
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
         return _run_background(label, _job)
@@ -873,7 +883,14 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
     def trigger_ttd_sync(req: TtdSyncRequest) -> Dict[str, Any]:
         mode = req.mode or ("configured" if req.full else "organized")
-        return _run_background("阶段二：TTD 生成 STRM", lambda progress_callback, run_step: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback))
+        return _run_background(
+            "阶段二：TTD 生成 STRM",
+            lambda progress_callback, run_step: run_step(
+                "ttd_sync", "TTD 生成 STRM",
+                lambda: _sync_ttd(get_cfg(), mode, progress_callback=progress_callback),
+                inputs={"mode": mode},
+            ),
+        )
 
     @app.post("/api/tasks/emby-refresh", dependencies=[Depends(verify_token)])
     def trigger_emby_refresh() -> Dict[str, Any]:
@@ -895,7 +912,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
-                return _run_stage_three(cfg, db, cloud, progress_callback)
+                return run_step(
+                    "stage_three", "最终媒体库整理与刮削",
+                    lambda: _run_stage_three(cfg, db, cloud, progress_callback),
+                    inputs={"staging_dir": cfg.scraper.strm_library_dir,
+                            "final_dir": cfg.scraper.final_media_dir},
+                )
 
         label = "阶段三：本地 STRM 刮削"
         return _run_background(label, _job)
@@ -942,11 +964,20 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
-            out["ttd_sync"] = _sync_ttd(cfg, "organized", progress_callback=progress_callback)
+            out["ttd_sync"] = run_step(
+                "ttd_sync", "TTD 增量 STRM 生成",
+                lambda: _sync_ttd(cfg, "organized", progress_callback=progress_callback),
+                inputs={"mode": "organized", "staging_dir": cfg.scraper.strm_library_dir},
+            )
             if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
                 raise RuntimeError(out["ttd_sync"].get("message") or "TTD 增量 STRM 未确认完成，暂停元数据处理")
             with GuangyaCloudService(cfg.guangya) as cloud:
-                out["stage_three"] = _run_stage_three(cfg, db, cloud, progress_callback)
+                out["stage_three"] = run_step(
+                    "stage_three", "最终媒体库整理与刮削",
+                    lambda: _run_stage_three(cfg, db, cloud, progress_callback),
+                    inputs={"staging_dir": cfg.scraper.strm_library_dir,
+                            "final_dir": cfg.scraper.final_media_dir},
+                )
             return out
         return _run_background("增量媒体工作流（TTD → 最终媒体库 → MDCz / FFmpeg → Emby）", _job)
 
