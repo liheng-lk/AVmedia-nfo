@@ -158,7 +158,7 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
 
                 page.get_by_role("button", name="任务历史").click()
                 page.get_by_role("heading", name="任务历史", exact=True).wait_for()
-                assert page.get_by_role("button", name="从断点恢复").is_visible()
+                page.get_by_role("button", name="从断点恢复").wait_for(state="visible", timeout=5000)
                 page.once("dialog", lambda dialog: dialog.accept())
                 page.get_by_role("button", name="从断点恢复").click()
                 page.get_by_text("恢复任务已启动：resumed-run").wait_for(timeout=5000)
