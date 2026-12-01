@@ -188,6 +188,7 @@ def test_local_strm_pipeline_coded_and_uncoded_and_promote(
 
     cfg = AppConfig()
     cfg.scraper.strm_library_dir = str(media_dir)
+    cfg.scraper.final_media_dir = str(media_dir)
     cfg.scraper.screenshot_timestamps_sec = [1, 0]
     cfg.scraper.request_delay_sec = 0.0
 
@@ -359,3 +360,44 @@ def test_uncoded_nfo_contains_ffprobe_stream_details():
     assert root.findtext("fileinfo/streamdetails/video/codec") == "h264"
     assert root.findtext("fileinfo/streamdetails/video/width") == "1920"
     assert root.findtext("fileinfo/streamdetails/audio/codec") == "aac"
+
+
+def test_publish_strm_to_separate_final_media_root_and_keep_staging_immutable(tmp_path: Path) -> None:
+    staging = tmp_path / "staging"
+    final = tmp_path / "final"
+    coded = staging / "有番号" / "SSIS-123" / "SSIS-123.strm"
+    uncoded = staging / "无番号" / "SSIS-123 - 未匹配" / "SSIS-123 - 未匹配.strm"
+    coded.parent.mkdir(parents=True)
+    uncoded.parent.mkdir(parents=True)
+    coded.write_text("http://ttd.local/playgy/1960000000000000001\\n", encoding="utf-8")
+    uncoded.write_text("http://ttd.local/playgy/1960000000000000002\\n", encoding="utf-8")
+
+    cfg = AppConfig()
+    cfg.scraper.strm_library_dir = str(staging)
+    cfg.scraper.final_media_dir = str(final)
+    db = StateDatabase(tmp_path / "state.db")
+    db.save_manifest_entry(
+        file_id="1960000000000000002", original_name="SSIS-123 - 未匹配.mp4",
+        new_name="SSIS-123 - 未匹配.mp4", folder_name="SSIS-123 - 未匹配",
+        target_rel_dir="无番号/SSIS-123 - 未匹配", candidate_code="SSIS-123",
+        metadata_status="not_found",
+    )
+
+    with LocalStrmPipeline(cfg, db) as pipe:
+        first = pipe.publish_strm_to_final()
+        assert first["created"] == 2 and first["errors"] == 0
+        assert coded.exists() and uncoded.exists()  # staging is never moved
+        final_uncoded = final / "无番号" / "SSIS-123 - 未匹配" / uncoded.name
+        parsed, manifest = pipe._detect_code_and_manifest(final_uncoded, "1960000000000000002")
+        assert not parsed.is_coded
+        assert manifest and manifest["metadata_status"] == "not_found"
+        second = pipe.publish_strm_to_final()
+        assert second["skipped"] == 2 and second["errors"] == 0
+
+        final_uncoded.with_suffix(".nfo").write_text("stale", encoding="utf-8")
+        (final_uncoded.parent / "poster.jpg").write_bytes(b"stale")
+        uncoded.write_text("http://ttd.local/playgy/1960000000000000099\\n", encoding="utf-8")
+        third = pipe.publish_strm_to_final()
+        assert third["updated"] == 1 and third["errors"] == 0
+        assert not final_uncoded.with_suffix(".nfo").exists()
+        assert not (final_uncoded.parent / "poster.jpg").exists()

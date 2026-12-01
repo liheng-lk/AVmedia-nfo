@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from avmedia.config import CloudOrganizeConfig, GuangyaConfig
@@ -122,6 +123,10 @@ class FakeGuangyaSDK:
         raise AssertionError("Violation of core constraint: Cloud Organizer must NEVER upload files!")
 
 
+def _metadata_lookup(code: str, category: str):
+    return SimpleNamespace(is_valid=True, title=f"元数据：{code}"), "matched"
+
+
 def _make_service(tmp_path: Path, sdk: FakeGuangyaSDK) -> GuangyaCloudService:
     gcfg = GuangyaConfig(
         auth_file=str(tmp_path / "auth.json"),
@@ -148,7 +153,7 @@ def test_cloud_organizer_dry_run_does_not_mutate(tmp_path: Path) -> None:
         min_video_size_mb=100.0,
     )
 
-    report = CloudOrganizer(ocfg, cloud, db).run()
+    report = CloudOrganizer(ocfg, cloud, db, metadata_lookup=_metadata_lookup).run()
     assert report.dry_run is True
     assert report.scanned_videos == 4
     assert report.deleted_small == 1
@@ -212,7 +217,7 @@ def test_uncoded_keeps_exact_name_with_legacy_template(tmp_path: Path) -> None:
         uncoded_filename_template="video.{ext}", uncoded_dir_template="无番号/未知-{date}-{seq:03d}",
         min_video_size_mb=100.0,
     )
-    report = CloudOrganizer(cfg, cloud, db).run()
+    report = CloudOrganizer(cfg, cloud, db, metadata_lookup=_metadata_lookup).run()
     assert report.errors == 0
     assert report.organized_uncoded == 1
     assert sdk.nodes["104"]["fileName"] == "周末 旅行 [高清].MP4"
@@ -243,7 +248,7 @@ def test_cleanup_only_emptied_source_children(tmp_path):
     cloud = _make_service(tmp_path,sdk)
     cfg = CloudOrganizeConfig(dry_run=False,source_dirs=["/待整理"],target_root_dir="/AV整理库")
     db=StateDatabase(tmp_path/"state.db")
-    preview=CloudOrganizer(cfg,cloud,db).run(dry_run=True)
+    preview=CloudOrganizer(cfg,cloud,db,metadata_lookup=_metadata_lookup).run(dry_run=True)
     assert preview.deleted_empty_dirs==0 and not sdk.deleted_ids
     result=CloudOrganizer(cfg,cloud,db).run()
     assert result.deleted_empty_dirs==1
@@ -264,5 +269,51 @@ def test_empty_cleanup_refuses_invalid_listing(tmp_path):
     sdk.fs_files=fs_files
     cloud=_make_service(tmp_path,sdk)
     cfg=CloudOrganizeConfig(dry_run=False,source_dirs=["/待整理"],target_root_dir="/AV整理库")
-    result=CloudOrganizer(cfg,cloud,StateDatabase(tmp_path/"state.db")).run()
+    result=CloudOrganizer(cfg,cloud,StateDatabase(tmp_path/"state.db"),metadata_lookup=_metadata_lookup).run()
     assert result.errors>=1 and "201" not in sdk.deleted_ids and "100" not in sdk.deleted_ids
+
+
+def test_metadata_miss_moves_syntactic_code_to_uncoded_and_persists_reason(tmp_path: Path) -> None:
+    sdk = FakeGuangyaSDK()
+    cloud = _make_service(tmp_path, sdk)
+    db = StateDatabase(tmp_path / "state.db")
+    cfg = CloudOrganizeConfig(dry_run=False, source_dirs=["/待整理"], target_root_dir="/AV整理库",
+                              min_video_size_mb=100.0)
+
+    def lookup(code: str, category: str):
+        if code == "SSIS-123":
+            return None, "not_found"
+        return _metadata_lookup(code, category)
+
+    report = CloudOrganizer(cfg, cloud, db, metadata_lookup=lookup).run()
+    assert report.errors == 0
+    assert report.metadata_matched == 1
+    assert report.metadata_unmatched == 1
+    assert report.organized_coded == 1
+    assert report.organized_uncoded == 2
+    manifest = db.lookup_manifest(file_id="102")
+    assert manifest is not None
+    assert manifest["metadata_status"] == "not_found"
+    assert manifest["candidate_code"] == "SSIS-123"
+    assert manifest["code"] == ""
+    assert manifest["target_rel_dir"].startswith("无番号/")
+    assert sdk.nodes["102"]["fileName"] == "hhd800.com@ssis00123-C_1080p.mp4"
+
+
+def test_metadata_lookup_error_keeps_candidate_file_in_source_for_retry(tmp_path: Path) -> None:
+    sdk = FakeGuangyaSDK()
+    cloud = _make_service(tmp_path, sdk)
+    db = StateDatabase(tmp_path / "state.db")
+    cfg = CloudOrganizeConfig(dry_run=False, source_dirs=["/待整理"], target_root_dir="/AV整理库",
+                              min_video_size_mb=100.0)
+
+    def lookup(code: str, category: str):
+        return None, "error"
+
+    report = CloudOrganizer(cfg, cloud, db, metadata_lookup=lookup).run()
+    assert report.metadata_lookup_errors == 2
+    assert report.errors == 2
+    assert sdk.nodes["102"]["parentId"] == "100"
+    assert sdk.nodes["103"]["parentId"] == "100"
+    assert sdk.nodes["102"]["fileName"] == "hhd800.com@ssis00123-C_1080p.mp4"
+    assert sdk.nodes["103"]["fileName"] == "FC2-PPV-7654321.mkv"
