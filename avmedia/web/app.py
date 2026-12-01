@@ -172,8 +172,15 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             task_lock.release()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
+            try:
+                if task_store.get(task_id) and task_store.get(task_id).get("status") == "running":
+                    task_store.finish(task_id, "failed", error=sanitize_task_text(exc))
+            except Exception:
+                logger.exception("无法回收创建失败的任务记录: %s", task_id)
             task_lock.release()
-            logger.exception("无法创建持久化任务记录")
+            logger.exception("无法创建或恢复持久化任务记录")
+            if isinstance(exc, ValueError):
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise HTTPException(status_code=503, detail="任务存储不可用，未启动任务") from exc
 
         def emit_progress(event: str, **data: Any) -> None:
@@ -194,11 +201,16 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             emit_progress("phase", phase=step_name, detail="开始执行")
             try:
                 result = operation()
-                step_status = (
-                    "awaiting_confirmation"
-                    if isinstance(result, dict) and result.get("confirmed") is False
-                    else "succeeded"
-                )
+                if isinstance(result, dict) and (
+                    bool(result.get("errors"))
+                    or result.get("triggered") is False
+                    or result.get("ok") is False
+                ):
+                    step_status = "failed"
+                elif isinstance(result, dict) and result.get("confirmed") is False:
+                    step_status = "awaiting_confirmation"
+                else:
+                    step_status = "succeeded"
                 task_store.finish_step(task_id, step_key, step_status, result=result)
                 emit_progress(
                     "step", step=step_key, status=step_status,
