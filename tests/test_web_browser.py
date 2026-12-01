@@ -55,7 +55,7 @@ def test_browser_workflow_studio_layout_and_settings(tmp_path):
                 assert page.locator("#sourceDirs").count() == 1
                 assert page.locator("#targetDir").count() == 1
                 assert page.locator(".input-zone #finalMediaDir").count() == 1
-                assert page.locator(".settings-drawer #finalMediaDir").count() == 0
+                assert page.locator("#settings #finalMediaDir").count() == 0
                 assert page.get_by_role("button", name="扫描与预览").is_visible()
                 assert page.get_by_role("button", name="开始完整整理").is_visible()
                 page.screenshot(path=str(shots / "01-workflow.png"), animations="disabled")
