@@ -222,3 +222,48 @@ def test_config_update_rejects_unknown_active_media_library(tmp_path):
     response = client.put("/api/config", headers=headers, json=payload)
     assert response.status_code == 422
     assert "当前选中的媒体库不存在" in response.json()["detail"]
+
+
+
+def test_local_directory_browser_lists_configured_mounts_and_blocks_escape(tmp_path):
+    staging = tmp_path / "staging"
+    final = tmp_path / "final"
+    child = staging / "season"
+    outside = tmp_path / "outside"
+    child.mkdir(parents=True)
+    final.mkdir()
+    outside.mkdir()
+
+    config_path = tmp_path / "config.yaml"
+    cfg = AppConfig()
+    cfg.schedule.web_access_token = "test-token"
+    cfg.schedule.state_db_path = str(tmp_path / "state.db")
+    cfg.scraper.strm_library_dir = str(staging)
+    cfg.scraper.final_media_dir = str(final)
+    save_config(cfg, config_path)
+
+    client = TestClient(create_web_app(config_path))
+    headers = {"X-Access-Token": "test-token"}
+
+    root = client.get("/api/directories/local", headers=headers)
+    assert root.status_code == 200
+    root_paths = {item["path"] for item in root.json()["directories"]}
+    assert str(staging) in root_paths
+    assert str(final) in root_paths
+
+    children = client.get(
+        "/api/directories/local",
+        params={"path": str(staging)},
+        headers=headers,
+    )
+    assert children.status_code == 200
+    assert children.json()["directories"] == [
+        {"path": str(child), "name": "season"}
+    ]
+
+    denied = client.get(
+        "/api/directories/local",
+        params={"path": str(outside)},
+        headers=headers,
+    )
+    assert denied.status_code == 403
