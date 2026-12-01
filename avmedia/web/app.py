@@ -1,7 +1,8 @@
 """FastAPI application for Guangya Auth, Config management, Pipeline execution, and Unknown review."""
 
-from contextvars import ContextVar
 from __future__ import annotations
+
+from contextvars import ContextVar
 
 import logging
 import secrets
