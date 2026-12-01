@@ -87,28 +87,59 @@ class MdcxClient:
 
     def wait_for_task(self, task_id: str, *, progress=None) -> dict[str, Any]:
         emit = progress or (lambda *args, **kwargs: None)
-        deadline = time.monotonic() + self.config.timeout_sec
+        deadline = time.monotonic() + max(1, int(self.config.timeout_sec))
+        last_status = None
+
         while time.monotonic() < deadline:
-            response = self.http.get(
-                f"{self.base_url}/api/automation/library/recent",
-                params={"limit": 100}, timeout=15.0,
-            )
-            response.raise_for_status()
-            tasks = response.json().get("tasks", [])
-            task = next((item for item in tasks if str(item.get("taskId")) == str(task_id)), None)
-            if task:
-                status = str(task.get("status") or "").lower()
-                emit("phase", phase="MDCz 有番号刮削", detail=f"任务 {task_id} · {status}")
-                if status in self.TERMINAL:
-                    result = {"task_id": task_id, "status": status,
-                              "confirmed": status == "completed",
-                              "errors": task.get("errors") or [],
-                              "summary": task.get("summary") or ""}
-                    if status != "completed":
-                        raise RuntimeError("MDCz 刮削未成功结束：" + str(result))
-                    return result
-            time.sleep(self.config.poll_interval_sec)
-        raise TimeoutError(f"MDCz 刮削任务 {task_id} 在 {self.config.timeout_sec} 秒内未完成")
+            try:
+                response = self.http.get(
+                    f"{self.base_url}/api/automation/library/recent",
+                    params={"limit": 100},
+                    timeout=15.0,
+                )
+                if response.status_code in {408, 429} or response.status_code >= 500:
+                    logger.warning("MDCz 任务状态接口暂时不可用 (HTTP %s)", response.status_code)
+                else:
+                    response.raise_for_status()
+                    payload = response.json()
+                    if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
+                        raise ValueError("MDCz 任务列表响应格式异常")
+                    task = next(
+                        (item for item in payload["tasks"]
+                         if isinstance(item, dict) and str(item.get("taskId")) == str(task_id)),
+                        None,
+                    )
+                    if task:
+                        status = str(task.get("status") or "").lower()
+                        if status != last_status:
+                            emit("phase", phase="MDCz 有番号刮削", detail=f"任务 {task_id} · {status or '处理中'}")
+                            last_status = status
+                        if status in self.TERMINAL:
+                            result = {
+                                "task_id": task_id,
+                                "status": status,
+                                "confirmed": status == "completed",
+                                "errors": task.get("errors") or [],
+                                "summary": task.get("summary") or "",
+                            }
+                            if status != "completed":
+                                raise RuntimeError("MDCz 刮削未成功结束：" + str(result))
+                            return result
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                if status_code not in {408, 429} and status_code < 500:
+                    raise RuntimeError(f"MDCz 任务状态查询被拒绝：HTTP {status_code}") from exc
+                logger.warning("MDCz 任务状态轮询暂时异常：HTTP %s", status_code)
+            except (httpx.RequestError, ValueError) as exc:
+                logger.warning("MDCz 任务状态轮询暂时失败：%s", type(exc).__name__)
+
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(self.config.poll_interval_sec, remaining))
+
+        raise TimeoutError(
+            f"MDCz 刮削任务 {task_id} 在 {self.config.timeout_sec} 秒内未完成"
+        )
 
     def scrape_directory(self, path: str, *, progress=None) -> dict[str, Any]:
         submitted = self.start_directory(path)
