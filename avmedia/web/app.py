@@ -23,6 +23,7 @@ from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.mdcz.client import MdcxClient
 from avmedia.scraper.aggregator import MetadataAggregator
 from avmedia.scraper.pipeline import LocalStrmPipeline
+from avmedia.scraper.inventory import inspect_media_branch
 from avmedia.ttd.client import TgtoDriveClient, extract_guangya_file_id, read_strm_url
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
 from avmedia.utils.progress import TaskProgress
@@ -573,28 +574,22 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return {"staging": staging, "final": final, **staging}
 
     def _branch_inventory(root: Path, subdir: str) -> Dict[str, Any]:
-        branch = root / subdir
-        files = sorted(path for path in branch.rglob("*.strm")
-                       if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root))
-        folders = sorted({path.parent for path in files})
-        missing = []
-        complete = 0
-        for folder in folders:
-            has_nfo = any(item.is_file() and item.stat().st_size > 0
-                           for item in (*folder.glob("*.nfo"), folder / "movie.nfo"))
-            poster = folder / "poster.jpg"
-            if has_nfo and poster.is_file() and poster.stat().st_size > 0:
-                complete += sum(path.parent == folder for path in files)
-            else:
-                missing.extend(str(path) for path in files if path.parent == folder)
-        return {"path": str(branch), "strm": len(files), "complete": complete,
-                "missing_metadata": len(files) - complete, "missing_files": missing[-100:]}
+        return inspect_media_branch(root, subdir)
 
     def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService) -> Dict[str, Any]:
         """Publish staged STRM, finish MDCz/FFmpeg metadata, then notify Emby."""
         if not cfg.scraper.enabled:
             return {"skipped": True, "reason": "阶段三已禁用"}
         final_root = Path(cfg.scraper.final_media_dir).resolve()
+        staging_root = Path(cfg.scraper.strm_library_dir).resolve()
+        if staging_root == final_root or staging_root in final_root.parents or final_root in staging_root.parents:
+            raise ValueError("STRM 中间库与最终媒体库不能相同或互相嵌套")
+        # MDCz and Emby run in separate containers. Their configured in-container
+        # paths must match the AVmedia final path used for publication.
+        if Path(cfg.mdcz.media_root).resolve() != final_root:
+            raise ValueError("MDCz 媒体库路径与最终媒体目录不一致；请将两容器映射到同一宿主机目录并使用一致的容器路径")
+        if Path(cfg.emby.media_path).resolve() != final_root:
+            raise ValueError("Emby 媒体库路径与最终媒体目录不一致；请检查 Compose volumes 和 Emby 媒体库路径")
         final_root.mkdir(parents=True, exist_ok=True)
         out: Dict[str, Any] = {}
         with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
