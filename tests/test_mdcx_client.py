@@ -35,3 +35,29 @@ def test_mdcx_duplicate_does_not_claim_completion():
     with MdcxClient(cfg, http_client=http) as client:
         result = client.start_directory("/media/adult/有番号")
     assert result["duplicate"] is True and result["confirmed"] is False
+
+
+def test_mdcx_poll_retries_transient_server_errors(monkeypatch):
+    import avmedia.mdcz.client as mdcz_module
+
+    calls = {"recent": 0}
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"task": {"id": "retry-task"}, "duplicate": False})
+        calls["recent"] += 1
+        if calls["recent"] == 1:
+            return httpx.Response(503, json={"error": "temporarily unavailable"})
+        return httpx.Response(200, json={"tasks": [
+            {"taskId": "retry-task", "status": "completed", "errors": [], "summary": "done"}
+        ]})
+
+    monkeypatch.setattr(mdcz_module.time, "sleep", lambda _seconds: None)
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    cfg = MdcxConfig(
+        enabled=True, base_url="http://mdcz.test", api_key="test",
+        timeout_sec=60, poll_interval_sec=2,
+    )
+    with MdcxClient(cfg, http_client=http) as client:
+        result = client.scrape_directory("/media/adult/有番号")
+    assert result["confirmed"] is True
+    assert calls["recent"] == 2
