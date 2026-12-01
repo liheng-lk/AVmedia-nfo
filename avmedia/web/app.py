@@ -192,8 +192,16 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             emit_progress("phase", phase=step_name, detail="开始执行")
             try:
                 result = operation()
-                task_store.finish_step(task_id, step_key, "succeeded", result=result)
-                emit_progress("step", step=step_key, status="succeeded", detail=step_name)
+                step_status = (
+                    "awaiting_confirmation"
+                    if isinstance(result, dict) and result.get("confirmed") is False
+                    else "succeeded"
+                )
+                task_store.finish_step(task_id, step_key, step_status, result=result)
+                emit_progress(
+                    "step", step=step_key, status=step_status,
+                    detail="等待外部服务确认，禁止重复提交" if step_status == "awaiting_confirmation" else step_name,
+                )
                 return result
             except BaseException as exc:
                 safe_error = sanitize_task_text(exc)
