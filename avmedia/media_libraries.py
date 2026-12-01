@@ -106,7 +106,6 @@ def legacy_media_library(cfg: Any) -> dict[str, Any]:
         "mdcz_media_root": cfg.mdcz.media_root,
         "emby_media_path": cfg.emby.media_path,
     }
-}
 
 
 def apply_media_library_to_config(cfg: Any, library: Any) -> Any:
