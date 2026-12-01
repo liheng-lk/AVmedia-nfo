@@ -28,7 +28,7 @@ from avmedia.ttd.client import TgtoDriveClient, extract_guangya_file_id, read_st
 from avmedia.ttd.validation import validate_strm_manifest
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
 from avmedia.utils.progress import TaskProgress
-from avmedia.utils.task_store import TaskAlreadyRunning, TaskRunStore
+from avmedia.utils.task_store import TaskAlreadyRunning, TaskRunStore, sanitize_task_data, sanitize_task_text
 from avmedia.web.auth import get_session_user
 from avmedia.web.login_routes import create_login_router
 
@@ -175,9 +175,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="任务存储不可用，未启动任务") from exc
 
         def emit_progress(event: str, **data: Any) -> None:
-            progress.emit(event, **data)
+            safe_data = sanitize_task_data(data)
+            progress.emit(event, **safe_data)
             try:
-                task_store.append_event(task_id, event, data)
+                task_store.append_event(task_id, event, safe_data)
             except Exception:
                 # Progress persistence must never interrupt file operations.
                 logger.exception("任务进度持久化失败: %s", task_id)
@@ -218,12 +219,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     or (result.get("ttd_sync") or {}).get("confirmed") is False
                     or (result.get("mdcz") or {}).get("confirmed") is False
                 )
-                task_state["last_result"] = {
+                task_state["last_result"] = sanitize_task_data({
                     "task": task_name,
                     "task_id": task_id,
                     "ok": not failed,
                     "data": result,
-                }
+                })
                 terminal_status = (
                     "failed" if failed
                     else "awaiting_confirmation" if pending
@@ -242,21 +243,22 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
                 logger.error("后台任务 [%s] 执行失败: %s", task_name, type(exc).__name__)
+                safe_error = sanitize_task_text(exc)
                 task_state["last_result"] = {
                     "task": task_name,
                     "task_id": task_id,
                     "ok": False,
-                    "error": str(exc),
+                    "error": safe_error,
                 }
                 try:
                     task_store.finish(
                         task_id, "failed",
                         result=task_state["last_result"],
-                        error=str(exc),
+                        error=safe_error,
                     )
                 except Exception:
                     logger.exception("无法写入任务失败终态: %s", task_id)
-                emit_progress("finish", state="error", detail=str(exc))
+                emit_progress("finish", state="error", detail=safe_error)
             finally:
                 task_state["running"] = False
                 task_state["current_task"] = ""
@@ -273,7 +275,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             task_state["running"] = False
             task_state["current_task"] = ""
             try:
-                task_store.finish(task_id, "failed", error=f"后台线程启动失败: {exc}")
+                task_store.finish(task_id, "failed", error=sanitize_task_text(f"后台线程启动失败: {exc}"))
             except Exception:
                 logger.exception("无法记录线程启动失败: %s", task_id)
             task_lock.release()
