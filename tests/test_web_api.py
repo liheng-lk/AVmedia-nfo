@@ -25,6 +25,9 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
 
     # Public health & HTML UI
     assert client.get("/api/health").status_code == 200
+    ready = client.get("/api/ready")
+    assert ready.status_code == 200
+    assert ready.json()["status"] == "ready"
     html_resp = client.get("/")
     assert html_resp.status_code == 200
     assert "AVmedia Studio" in html_resp.text
