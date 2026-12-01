@@ -156,6 +156,20 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 detail=f"已有任务正在运行中: {task_state.get('current_task')}",
             )
         task_id = secrets.token_hex(12)
+        try:
+            except Exception as exc:
+            task_lock.release()
+            logger.exception("无法创建持久化任务记录")
+            raise HTTPException(status_code=503, detail="任务存储不可用，未启动任务") from exc
+
+        def emit_progress(event: str, **data: Any) -> None:
+            progress.emit(event, **data)
+            try:
+                task_store.append_event(task_id, event, data)
+            except Exception:
+                # Progress persistence must not interrupt the media operation.
+                logger.exception("任务进度持久化失败: %s", task_id)
+
         task_state["task_id"] = task_id
         task_state["running"] = True
         task_state["current_task"] = task_name
@@ -164,7 +178,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         task_state["last_result"] = None
         progress.reset()
         task_store.create(task_id, task_name, workspace)
-        progress.emit("phase", phase="准备任务", detail=task_name)
+        emit_progress("phase", phase="准备任务", detail=task_name)
         logger.info("[任务] 开始：%s", task_name)
 
         def _worker() -> None:
@@ -176,7 +190,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 task_state["last_result"] = {"task": task_name, "task_id": task_id, "ok": not failed, "data": res}
                 pending = isinstance(res, dict) and (res.get("confirmed") is False or (res.get("ttd_sync") or {}).get("confirmed") is False or (res.get("mdcz") or {}).get("confirmed") is False)
                 task_store.finish(task_id, "failed" if failed else "awaiting_confirmation" if pending else "succeeded", result=task_state["last_result"])
-                progress.emit("finish", state="partial" if failed else "submitted" if pending else "finished", 
+                emit_progress("finish", state="partial" if failed else "submitted" if pending else "finished", 
                               detail="存在失败项，请查看详情" if failed else "请求已提交，外部任务尚未确认完成" if pending else "任务结束")
                 logger.info("[任务] 结束：%s", task_name)
             except Exception as exc:
@@ -550,9 +564,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 if cfg.organize.verify_metadata_on_organize:
                     with MetadataAggregator(cfg.scraper) as metadata:
                         organizer = CloudOrganizer(cfg.organize, cloud, db, metadata_lookup=metadata.scrape_with_status)
-                        return organizer.run(dry_run=req.dry_run, progress=progress.emit).to_dict()
+                        return organizer.run(dry_run=req.dry_run, progress=emit_progress).to_dict()
                 organizer = CloudOrganizer(cfg.organize, cloud, db)
-                return organizer.run(dry_run=req.dry_run, progress=progress.emit).to_dict()
+                return organizer.run(dry_run=req.dry_run, progress=emit_progress).to_dict()
 
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
         return _run_background(label, _job)
@@ -604,7 +618,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         final_root.mkdir(parents=True, exist_ok=True)
         out: Dict[str, Any] = {}
         with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-            out["publish"] = pipe.publish_strm_to_final(progress=progress.emit)
+            out["publish"] = pipe.publish_strm_to_final(progress=emit_progress)
             if out["publish"]["errors"]:
                 raise RuntimeError(f"STRM 发布到最终媒体库失败 {out['publish']['errors']} 项，停止刮削")
             coded_before = _branch_inventory(final_root, cfg.scraper.coded_subdir)
@@ -619,9 +633,9 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     raise RuntimeError("最终媒体库存在有番号 STRM，但 MDCz 未启用")
                 if coded_before["missing_metadata"]:
                     mdcz_path = str(Path(cfg.mdcz.media_root) / cfg.scraper.coded_subdir)
-                    progress.emit("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
+                    emit_progress("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
                     with MdcxClient(cfg.mdcz) as mdcz:
-                        out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=progress.emit)
+                        out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=emit_progress)
                     if out["mdcz"].get("status") not in {"completed", "duplicate"}:
                         raise RuntimeError("MDCz 未确认有番号刮削任务完成")
                     coded_after = _branch_inventory(final_root, cfg.scraper.coded_subdir)
@@ -637,8 +651,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 out["mdcz"] = {"skipped": True, "reason": "没有有番号 STRM"}
 
             if uncoded_before["strm"]:
-                progress.emit("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
-                out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit,
+                emit_progress("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
+                out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=emit_progress,
                                                   root_dir=final_root)
                 if out["uncoded"]["errors"]:
                     raise RuntimeError(f"FFmpeg 无番号处理失败 {out['uncoded']['errors']} 项")
@@ -664,7 +678,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 emby_state = _emby_info(cfg)
                 if not emby_state.get("authorized") or emby_state.get("mapping") is not True:
                     raise RuntimeError("Emby 未授权或媒体库路径映射未确认；请检查 Emby 媒体库位置是否指向最终媒体目录")
-                progress.emit("phase", phase="Emby 媒体库刷新", detail="元数据完整性与容器路径映射检查通过，提交刷新请求")
+                emit_progress("phase", phase="Emby 媒体库刷新", detail="元数据完整性与容器路径映射检查通过，提交刷新请求")
                 accepted = pipe.notify_emby_refresh(force=True)
                 out["emby_refresh"] = {"accepted": accepted, "scan_confirmed": False,
                                        "message": "Emby 已接受刷新请求，实际扫描完成状态需在 Emby 中确认" if accepted else "Emby 未接受刷新请求"}
@@ -676,7 +690,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return out
 
     def _sync_ttd(cfg, mode, cloud=None, expected_file_ids=None):
-        progress.emit("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
+        emit_progress("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
         before = _strm_inventory(cfg)
         if not Path(cfg.scraper.strm_library_dir).is_absolute() or not Path(cfg.tgtodrive.strm_output_dir).is_absolute():
             raise ValueError("AVmedia 与 TTD 的 STRM 中间目录必须配置为绝对路径")
@@ -715,7 +729,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 raise RuntimeError(check.get("message") or "TTD API 验证失败")
             if check.get("guangya_logged_in") is False:
                 raise RuntimeError("TTD 尚未登录光鸭，无法生成 STRM")
-            result = ttd.trigger_strm_sync(folder_ids=folder_ids or None, wait=bool(folder_ids), progress=progress.emit)
+            result = ttd.trigger_strm_sync(folder_ids=folder_ids or None, wait=bool(folder_ids), progress=emit_progress)
         after = _strm_inventory(cfg)
         result["local_before"] = before
         result["local_after"] = after
@@ -737,7 +751,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 result["triggered"] = False
                 result["message"] = f"STRM 来源核对失败 {manifest_check['errors']} 项，已阻止进入刮削阶段"
         if not result.get("triggered") or not result.get("confirmed"):
-            progress.emit("message", detail=result.get("message") or "TTD 未确认 STRM 生成完成")
+            emit_progress("message", detail=result.get("message") or "TTD 未确认 STRM 生成完成")
         return result
 
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
@@ -749,12 +763,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def trigger_emby_refresh() -> Dict[str, Any]:
         def job():
             cfg = get_cfg()
-            progress.emit("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
-            progress.emit("total", total=1)
-            progress.emit("start", file=cfg.emby.library_id or "全部媒体库")
+            emit_progress("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
+            emit_progress("total", total=1)
+            emit_progress("start", file=cfg.emby.library_id or "全部媒体库")
             with LocalStrmPipeline(cfg, get_db(cfg)) as pipe:
                 ok = pipe.notify_emby_refresh(force=True)
-            progress.emit("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
+            emit_progress("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
                           action="提交刷新请求", detail="Emby 已接受请求，实际扫描进度请在 Emby 查看" if ok else "Emby API 刷新失败，请查看日志")
             return {"triggered": ok, "confirmed": False, "message": "刷新请求已提交" if ok else "刷新请求失败"}
         return _run_background("Emby 媒体库刷新", job)
@@ -787,7 +801,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         except Exception:
                             logger.warning("光鸭直链兜底不可用，将尝试原 STRM 链接")
                 with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
-                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress.emit,
+                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=emit_progress,
                                             root_dir=cfg.scraper.final_media_dir)
             finally:
                 if cloud_ctx is not None:
@@ -834,13 +848,13 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                         with MetadataAggregator(cfg.scraper) as metadata:
                             organizer = CloudOrganizer(cfg.organize, cloud, db,
                                                        metadata_lookup=metadata.scrape_with_status)
-                            org_rep = organizer.run(dry_run=False, progress=progress.emit)
+                            org_rep = organizer.run(dry_run=False, progress=emit_progress)
                     else:
                         org_rep = CloudOrganizer(cfg.organize, cloud, db).run(
-                            dry_run=False, progress=progress.emit)
+                            dry_run=False, progress=emit_progress)
                     out["organize"] = org_rep.to_dict()
                     if org_rep.dry_run:
-                        progress.emit("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
+                        emit_progress("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
                         return out
                     if org_rep.errors:
                         raise RuntimeError(f"网盘整理有 {org_rep.errors} 项错误，暂停 TTD 和后续刮削")
