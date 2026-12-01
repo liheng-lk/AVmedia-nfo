@@ -365,9 +365,9 @@ def test_load_config_migrates_legacy_single_media_path_without_changing_emby_roo
     from avmedia.config import load_config
     path = tmp_path / "config.yaml"
     path.write_text(
-        "ui_managed_settings: true\\n"
-        "scraper:\\n  strm_library_dir: /media/adult\\n"
-        "tgtodrive:\\n  strm_output_dir: /media/adult\\n",
+        "ui_managed_settings: true\n"
+        "scraper:\n  strm_library_dir: /media/adult\n"
+        "tgtodrive:\n  strm_output_dir: /media/adult\n",
         encoding="utf-8",
     )
     cfg = load_config(path)
