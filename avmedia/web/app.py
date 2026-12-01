@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from avmedia.config import AppConfig, MediaLibraryConfig, load_config, resolve_config_path, save_config
-from avmedia.media_libraries import validate_media_library
+from avmedia.media_libraries import apply_media_library_to_config, validate_media_library
 from avmedia.database import StateDatabase
 from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaAuthError
 from avmedia.guangya.client import GuangyaCloudService
@@ -549,6 +549,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     raise ValueError("媒体库名称不能重复")
                 library_ids.add(library_id)
                 library_names.add(library_name)
+            if validated.media_libraries and validated.active_media_library_id not in library_ids:
+                raise ValueError("当前选中的媒体库不存在")
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
         # AVmedia's staging path and TTD's local view refer to the same host directory.
@@ -563,7 +565,22 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.get("/api/media-libraries", dependencies=[Depends(verify_token)])
     def list_media_libraries() -> Dict[str, Any]:
         cfg = get_cfg()
-        return {"items": [item.model_dump(mode="json") for item in cfg.media_libraries]}
+        return {"items": [item.model_dump(mode="json") for item in cfg.media_libraries],
+                "active_id": cfg.active_media_library_id}
+
+    @app.post("/api/media-libraries/{library_id}/activate", dependencies=[Depends(verify_token)])
+    def activate_media_library(library_id: str) -> Dict[str, Any]:
+        cfg = get_cfg()
+        library = next((item for item in cfg.media_libraries if item.id == library_id), None)
+        if library is None:
+            raise HTTPException(status_code=404, detail="媒体库不存在")
+        try:
+            apply_media_library_to_config(cfg, library)
+            save_config(cfg, cfg_file)
+            return {"activated": True, "active_id": library_id,
+                    "config": cfg.model_dump(mode="json")}
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"媒体库启用失败: {exc}") from exc
 
     @app.post("/api/media-libraries", dependencies=[Depends(verify_token)])
     def create_media_library(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -616,8 +633,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         if len(existing) <= 1:
             raise HTTPException(status_code=409, detail="至少保留一个媒体库")
         cfg.media_libraries = [item for item in existing if item.id != library_id]
+        if cfg.active_media_library_id == library_id:
+            fallback = cfg.media_libraries[0]
+            apply_media_library_to_config(cfg, fallback)
         save_config(cfg, cfg_file)
-        return {"deleted": True, "id": library_id}
+        return {"deleted": True, "id": library_id,
+                "active_id": cfg.active_media_library_id}
 
     @app.get("/api/tasks/history", dependencies=[Depends(verify_token)])
     def task_history(limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> Dict[str, Any]:
