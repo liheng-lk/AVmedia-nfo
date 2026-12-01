@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -46,6 +47,10 @@ def _sanitize(value: Any, *, depth: int = 0) -> Any:
     return str(value)[:1000]
 
 
+class TaskAlreadyRunning(RuntimeError):
+    """Raised when another worker already owns the global media-task slot."""
+
+
 class TaskRunStore:
     """SQLite-backed task history with bounded, sanitized progress events."""
 
@@ -86,7 +91,8 @@ class TaskRunStore:
                     started_at TEXT NOT NULL,
                     finished_at TEXT DEFAULT '',
                     result_json TEXT DEFAULT '{}',
-                    error TEXT DEFAULT ''
+                    error TEXT DEFAULT '',
+                    owner_pid INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -94,6 +100,9 @@ class TaskRunStore:
                 "CREATE INDEX IF NOT EXISTS idx_task_runs_started "
                 "ON task_runs(started_at DESC)"
             )
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_runs)").fetchall()}
+            if "owner_pid" not in columns:
+                conn.execute("ALTER TABLE task_runs ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS task_events (
@@ -111,28 +120,74 @@ class TaskRunStore:
                 "ON task_events(task_id, event_id)"
             )
 
-    def mark_interrupted(self) -> int:
-        """Mark unfinished records as interrupted when this service starts."""
+    def mark_interrupted(self, *, force: bool = False) -> int:
+        """Mark tasks from dead worker processes as interrupted.
+
+        Live worker processes are left untouched, so a second ASGI worker
+        cannot accidentally terminate another worker's active task record.
+        """
         with self._lock, self._connect() as conn:
+            if force:
+                cursor = conn.execute(
+                    """
+                    UPDATE task_runs SET status='interrupted', finished_at=?,
+                        error=CASE WHEN error='' THEN '服务重启时任务仍处于运行状态' ELSE error END
+                    WHERE status='running'
+                    """,
+                    (_now(),),
+                )
+                return int(cursor.rowcount)
+
+            rows = conn.execute(
+                "SELECT task_id, owner_pid FROM task_runs WHERE status='running'"
+            ).fetchall()
+            stale_ids = []
+            for row in rows:
+                pid = int(row["owner_pid"] or 0)
+                alive = False
+                if pid > 0:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except ProcessLookupError:
+                        alive = False
+                    except PermissionError:
+                        alive = True
+                    except OSError:
+                        alive = False
+                if not alive:
+                    stale_ids.append(str(row["task_id"]))
+            if not stale_ids:
+                return 0
+            placeholders = ",".join("?" for _ in stale_ids)
             cursor = conn.execute(
-                """
+                f"""
                 UPDATE task_runs SET status='interrupted', finished_at=?,
-                    error=CASE WHEN error='' THEN '服务重启时任务仍处于运行状态' ELSE error END
-                WHERE status='running'
+                    error=CASE WHEN error='' THEN '任务所属进程已退出' ELSE error END
+                WHERE status='running' AND task_id IN ({placeholders})
                 """,
-                (_now(),),
+                [_now(), *stale_ids],
             )
             return int(cursor.rowcount)
 
     def create(self, task_id: str, task_name: str, workspace: str = "") -> None:
         with self._lock, self._connect() as conn:
+            # The DB lock serializes claims across multiple Uvicorn workers.
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute(
+                "SELECT task_id, task_name FROM task_runs WHERE status='running' LIMIT 1"
+            ).fetchone()
+            if active:
+                raise TaskAlreadyRunning(
+                    f"已有任务正在运行: {active['task_name']} ({active['task_id']})"
+                )
             conn.execute(
                 """
                 INSERT INTO task_runs
-                    (task_id, task_name, workspace, status, started_at)
-                VALUES (?, ?, ?, 'running', ?)
+                    (task_id, task_name, workspace, status, started_at, owner_pid)
+                VALUES (?, ?, ?, 'running', ?, ?)
                 """,
-                (str(task_id), str(task_name)[:200], str(workspace)[:80], _now()),
+                (str(task_id), str(task_name)[:200], str(workspace)[:80], _now(), os.getpid()),
             )
 
     def append_event(self, task_id: str, event_type: str, payload: Any = None) -> None:
