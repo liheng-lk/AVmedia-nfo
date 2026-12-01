@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
@@ -409,5 +410,39 @@ def save_config(cfg: AppConfig, config_path: Optional[str | Path] = None) -> Pat
         sort_keys=False,
         default_flow_style=False,
     )
-    path.write_text(content, encoding="utf-8")
+    # Atomic replace prevents a crash or disk interruption from leaving a
+    # partially written YAML file that prevents the service from starting.
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+        text=True,
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temporary_path, 0o600)
+        except OSError:
+            logger = __import__("logging").getLogger(__name__)
+            logger.debug("无法收紧配置文件临时文件权限")
+        os.replace(temporary_path, path)
+        try:
+            dir_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            # Some mounted filesystems do not support directory fsync.
+            pass
+    except Exception:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return path
