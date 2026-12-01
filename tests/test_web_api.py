@@ -145,6 +145,7 @@ def test_directory_browsers_are_authenticated_and_list_only_folders(tmp_path, mo
     (root / "file.strm").touch()
     (root / "escape").symlink_to(tmp_path, target_is_directory=True)
     cfg.scraper.strm_library_dir = str(root)
+    cfg.scraper.final_media_dir = str(root)
     path = tmp_path / "config.yaml"
     save_config(cfg, path)
 

@@ -9,9 +9,11 @@ class FakeProvider:
     def __init__(self, *, result=None, uncertain=False, name="fake"):
         self.name = name
         self.result = result
-        self.last_request_uncertain = uncertain
+        self.uncertain = uncertain
+        self.last_request_uncertain = False
 
     def scrape(self, code, category="standard"):
+        self.last_request_uncertain = self.uncertain
         return self.result
 
 
