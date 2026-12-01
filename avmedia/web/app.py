@@ -21,6 +21,7 @@ from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaAuthError
 from avmedia.guangya.client import GuangyaCloudService
 from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.mdcz.client import MdcxClient
+from avmedia.scraper.aggregator import MetadataAggregator
 from avmedia.scraper.pipeline import LocalStrmPipeline
 from avmedia.ttd.client import TgtoDriveClient
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
@@ -344,13 +345,21 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             target = validated.organize.target_root_dir.strip().rstrip("/")
             if target in source_dirs:
                 raise ValueError("源目录与整理目标不能相同")
+            intermediate = Path(validated.scraper.strm_library_dir).resolve()
+            final_root = Path(validated.scraper.final_media_dir).resolve()
+            if not validated.scraper.strm_library_dir or not intermediate.is_absolute():
+                raise ValueError("STRM 中间目录必须为容器内绝对路径")
+            if not validated.scraper.final_media_dir or not final_root.is_absolute():
+                raise ValueError("最终媒体目录必须为容器内绝对路径")
+            if intermediate == final_root or intermediate in final_root.parents or final_root in intermediate.parents:
+                raise ValueError("STRM 中间目录与最终媒体目录不能相同或互相嵌套")
             if not Path(validated.mdcz.media_root).is_absolute():
                 raise ValueError("MDCz 媒体根目录必须为容器内绝对路径")
-            if not Path(validated.scraper.strm_library_dir).is_absolute():
-                raise ValueError("STRM 目录必须为容器内绝对路径")
+            if not Path(validated.emby.media_path).is_absolute():
+                raise ValueError("Emby 媒体路径必须为容器内绝对路径")
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"配置校验失败: {exc}") from exc
-        # The local STRM library and TTD output must be the same mounted directory.
+        # AVmedia's staging path and TTD's local view refer to the same host directory.
         validated.tgtodrive.strm_output_dir = validated.scraper.strm_library_dir
         save_config(validated, cfg_file)
         logger.info("已通过 Web 控制台保存配置文件: %s", cfg_file)
@@ -443,8 +452,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     @app.get("/api/directories/local", dependencies=[Depends(verify_token)])
     def local_directories(path: str = "") -> Dict[str, Any]:
         # Browse only the mounted media tree, plus an explicitly configured external root.
-        configured = Path(get_cfg().scraper.strm_library_dir).resolve()
-        roots = [root for root in (Path("/media").resolve(), configured) if root.is_dir()]
+        cfg = get_cfg()
+        configured = Path(cfg.scraper.strm_library_dir).resolve()
+        final_root = Path(cfg.scraper.final_media_dir).resolve()
+        roots = [root for root in (Path("/media").resolve(), configured, final_root) if root.is_dir()]
         if not roots:
             raise HTTPException(status_code=404, detail="媒体挂载目录不存在，请检查 Compose volumes")
         if not path:
@@ -520,28 +531,53 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         label = "阶段一：光鸭网盘整理 (演练)" if req.dry_run else "阶段一：光鸭网盘整理"
         return _run_background(label, _job)
 
-    def _strm_inventory(cfg):
-        root = Path(cfg.scraper.strm_library_dir)
+    def _strm_inventory(cfg, root_dir: Optional[str | Path] = None):
+        root = Path(root_dir or cfg.scraper.strm_library_dir)
         if not root.is_dir():
             return {"path": str(root), "exists": False, "strm": 0, "nfo": 0, "poster": 0, "coded": 0, "uncoded": 0}
         paths = [path for path in root.rglob("*.strm") if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root.resolve())]
         coded_root, uncoded_root = root / cfg.scraper.coded_subdir, root / cfg.scraper.uncoded_subdir
         coded = sum(path.is_relative_to(coded_root) for path in paths)
         uncoded = sum(path.is_relative_to(uncoded_root) for path in paths)
+        invalid = 0
+        file_ids = []
+        for path in paths:
+            try:
+                url = read_strm_url(path)
+                fid = extract_guangya_file_id(url)
+                if not url or not fid:
+                    invalid += 1
+                elif fid not in file_ids:
+                    file_ids.append(fid)
+            except Exception:
+                invalid += 1
         return {"path": str(root), "exists": True, "strm": len(paths),
                 "nfo": sum(path.with_suffix(".nfo").is_file() for path in paths),
                 "poster": sum((path.parent / "poster.jpg").is_file() for path in paths),
-                "coded": coded, "uncoded": uncoded}
+                "coded": coded, "uncoded": uncoded, "invalid": invalid,
+                "unique_file_ids": len(file_ids)}
 
     @app.get("/api/library/inventory", dependencies=[Depends(verify_token)])
     def library_inventory():
-        return _strm_inventory(get_cfg())
+        cfg = get_cfg()
+        staging = _strm_inventory(cfg)
+        final = _strm_inventory(cfg, cfg.scraper.final_media_dir)
+        return {"staging": staging, "final": final, **staging}
 
     def _sync_ttd(cfg, mode, cloud=None):
         progress.emit("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
         before = _strm_inventory(cfg)
+        staging_root = Path(cfg.scraper.strm_library_dir).resolve()
+        ttd_local_root = Path(cfg.tgtodrive.strm_output_dir).resolve()
+        final_root = Path(cfg.scraper.final_media_dir).resolve()
+        if staging_root != ttd_local_root:
+            raise ValueError("AVmedia STRM 中间目录与 TTD 本地映射路径不一致")
+        if staging_root == final_root or staging_root in final_root.parents or final_root in staging_root.parents:
+            raise ValueError("STRM 中间目录与最终媒体目录不能相同或互相嵌套")
+        if not cfg.tgtodrive.container_strm_dir.startswith("/"):
+            raise ValueError("TTD 容器内 STRM 输出路径必须是绝对路径")
         if not before["exists"]:
-            raise FileNotFoundError("本地 STRM 挂载目录不存在，请检查 Compose")
+            raise FileNotFoundError("本地 STRM 中间目录不存在，请检查 AVmedia 与 TTD 的共享挂载")
         if mode not in {"organized", "configured"}:
             raise ValueError("未知 STRM 生成模式")
         folder_ids = []
@@ -572,7 +608,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         if result.get("confirmed") and not after["strm"]:
             result["triggered"] = False
             result["message"] = "TTD 报告完成但本地没有 STRM，请检查两个容器的共享挂载"
-            progress.emit("message", detail=result["message"])
+        if result.get("confirmed") and after.get("invalid", 0) > before.get("invalid", 0):
+            result["triggered"] = False
+            result["message"] = "TTD 新增了无法解析光鸭 file_id 的 STRM，已阻止进入刮削阶段"
+        if not result.get("triggered") or not result.get("confirmed"):
+            progress.emit("message", detail=result.get("message") or "TTD 未确认 STRM 生成完成")
         return result
 
     @app.post("/api/tasks/ttd-sync", dependencies=[Depends(verify_token)])
