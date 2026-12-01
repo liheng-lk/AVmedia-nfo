@@ -75,11 +75,14 @@ def validate_media_library(library: Any) -> dict[str, Any]:
     source = resolved["strm_source_dir"]
     output = resolved["media_output_dir"]
 
-    # The STRM source may intentionally point to the staging directory.
+    # Current workflow has one authoritative STRM input: the TTD staging tree.
+    # Keep the legacy field as an explicit alias, never as an unused second path.
+    if source != staging:
+        raise ValueError("当前工作流的 STRM 整理来源必须与 TTD 中间库相同")
     if _is_nested(staging, output):
         raise ValueError("STRM 中间目录与最终媒体目录不能相同或互相嵌套")
-    if _is_nested(source, output):
-        raise ValueError("STRM 整理来源目录与最终媒体目录不能相同或互相嵌套")
+
+    data["strm_source_dir"] = data["strm_staging_dir"]
 
     data["id"] = library_id
     data["name"] = name
@@ -104,3 +107,18 @@ def legacy_media_library(cfg: Any) -> dict[str, Any]:
         "emby_media_path": cfg.emby.media_path,
     }
 }
+
+    
+def apply_media_library_to_config(cfg: Any, library: Any) -> Any:
+    """Apply a selected library to the legacy single-workflow runtime config."""
+    data = validate_media_library(library)
+    cfg.organize.source_dirs = list(data["cloud_source_dirs"])
+    cfg.organize.target_root_dir = data["cloud_archive_dir"]
+    cfg.scraper.strm_library_dir = data["strm_staging_dir"]
+    cfg.scraper.final_media_dir = data["media_output_dir"]
+    cfg.tgtodrive.strm_output_dir = data["strm_staging_dir"]
+    cfg.tgtodrive.container_strm_dir = data["ttd_container_dir"]
+    cfg.mdcz.media_root = data["mdcz_media_root"]
+    cfg.emby.media_path = data["emby_media_path"]
+    cfg.active_media_library_id = data["id"]
+    return cfg
