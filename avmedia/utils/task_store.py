@@ -483,6 +483,7 @@ class TaskRunStore:
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
             "error": row["error"],
+            "task_type": row["task_type"] if "task_type" in row.keys() else "",
         }
         if include_result:
             try:
@@ -532,5 +533,9 @@ class TaskRunStore:
                     "type": event["event_type"],
                     "data": payload,
                 })
+            try:
+                item["payload"] = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                item["payload"] = {}
             item["steps"] = self.list_steps(task_id)
             return item
