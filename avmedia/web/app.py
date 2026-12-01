@@ -892,6 +892,10 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             ),
         )
 
+    def _notify_emby(cfg: AppConfig) -> bool:
+        with LocalStrmPipeline(cfg, get_db(cfg)) as pipe:
+            return pipe.notify_emby_refresh(force=True)
+
     @app.post("/api/tasks/emby-refresh", dependencies=[Depends(verify_token)])
     def trigger_emby_refresh() -> Dict[str, Any]:
         def job(progress_callback, run_step):
@@ -899,8 +903,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             progress_callback("phase", phase="Emby 媒体库刷新", detail="检查 Emby API")
             progress_callback("total", total=1)
             progress_callback("start", file=cfg.emby.library_id or "全部媒体库")
-            with LocalStrmPipeline(cfg, get_db(cfg)) as pipe:
-                ok = pipe.notify_emby_refresh(force=True)
+            ok = run_step(
+                "emby_refresh", "Emby 媒体库刷新",
+                lambda: _notify_emby(cfg),
+                inputs={"server_url": cfg.emby.server_url, "library_id": cfg.emby.library_id},
+            )
             progress_callback("result", file=cfg.emby.library_id or "全部媒体库", status="success" if ok else "error",
                           action="提交刷新请求", detail="Emby 已接受请求，实际扫描进度请在 Emby 查看" if ok else "Emby API 刷新失败，请查看日志")
             return {"triggered": ok, "confirmed": False, "message": "刷新请求已提交" if ok else "刷新请求失败"}
@@ -938,9 +945,18 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                             resolver = cloud_ctx.get_download_url
                         except Exception:
                             logger.warning("光鸭直链兜底不可用，将尝试原 STRM 链接")
-                with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
-                    return pipe.run_outputs(mode, overwrite=req.overwrite, progress=progress_callback,
-                                            root_dir=cfg.scraper.final_media_dir)
+                def execute_outputs():
+                    with LocalStrmPipeline(cfg, get_db(cfg), guangya_url_resolver=resolver) as pipe:
+                        return pipe.run_outputs(
+                            mode, overwrite=req.overwrite, progress=progress_callback,
+                            root_dir=cfg.scraper.final_media_dir,
+                        )
+                return run_step(
+                    f"output_{mode}", {"poster":"生成海报截图","nfo":"生成 NFO","uncoded":"无番号处理"}[mode],
+                    execute_outputs,
+                    inputs={"mode": mode, "overwrite": req.overwrite,
+                            "root_dir": cfg.scraper.final_media_dir},
+                )
             finally:
                 if cloud_ctx is not None:
                     cloud_ctx.close()
