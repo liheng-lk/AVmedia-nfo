@@ -47,6 +47,16 @@ def _sanitize(value: Any, *, depth: int = 0) -> Any:
     return str(value)[:1000]
 
 
+def sanitize_task_data(value: Any) -> Any:
+    """Return a JSON-safe, secret-redacted copy suitable for UI and persistence."""
+    return _sanitize(value)
+
+
+def sanitize_task_text(value: Any) -> str:
+    """Redact secrets from exception text before exposing it to the UI."""
+    return str(_sanitize(str(value)))
+
+
 class TaskAlreadyRunning(RuntimeError):
     """Raised when another worker already owns the global media-task slot."""
 
