@@ -273,8 +273,8 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             except BaseException as exc:
                 # Background threads must persist a terminal state even for
                 # SystemExit/KeyboardInterrupt; otherwise the DB slot stays stuck.
-                logger.error("后台任务 [%s] 异常终止: %s", task_name, type(exc).__name__)
                 safe_error = sanitize_task_text(exc)
+                logger.error("后台任务 [%s] 异常终止: %s: %s", task_name, type(exc).__name__, safe_error)
                 task_state["last_result"] = {
                     "task": task_name,
                     "task_id": task_id,
