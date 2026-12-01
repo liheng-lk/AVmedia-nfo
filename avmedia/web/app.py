@@ -1012,7 +1012,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             with GuangyaCloudService(cfg.guangya) as cloud:
                 out["stage_three"] = run_step(
                     "stage_three", "最终媒体库整理与刮削",
-                    lambda: _run_stage_three(cfg, db, cloud, progress_callback),
+                    lambda: _run_stage_three(cfg, db, cloud, progress_callback, run_step),
                     inputs={"staging_dir": cfg.scraper.strm_library_dir,
                             "final_dir": cfg.scraper.final_media_dir},
                 )
@@ -1077,7 +1077,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
                 out["stage_three"] = run_step(
                     "stage_three", "最终媒体库整理与刮削",
-                    lambda: _run_stage_three(cfg, db, cloud, progress_callback),
+                    lambda: _run_stage_three(cfg, db, cloud, progress_callback, run_step),
                     inputs={"staging_dir": cfg.scraper.strm_library_dir,
                             "final_dir": cfg.scraper.final_media_dir},
                 )
