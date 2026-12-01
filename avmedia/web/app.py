@@ -908,7 +908,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     @app.post("/api/tasks/scrape", dependencies=[Depends(verify_token)])
     def trigger_scrape(req: ScrapeTaskRequest) -> Dict[str, Any]:
-        def _job(progress_callback):
+        def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
             with GuangyaCloudService(cfg.guangya) as cloud:
@@ -923,7 +923,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         return _run_background(label, _job)
 
     def _trigger_output(mode: str, req: OutputTaskRequest) -> Dict[str, Any]:
-        def _job(progress_callback):
+        def _job(progress_callback, run_step):
             cfg = get_cfg()
             cloud_ctx = None
             try:
@@ -960,7 +960,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
     @app.post("/api/tasks/incremental", dependencies=[Depends(verify_token)])
     def trigger_incremental_pipeline() -> Dict[str, Any]:
-        def _job(progress_callback):
+        def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
@@ -985,37 +985,64 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def trigger_full_pipeline(req: WorkflowRequest) -> Dict[str, Any]:
         if not req.confirm_organize:
             raise HTTPException(status_code=400, detail="请先完成扫描预览并明确确认网盘整理")
-        def _job(progress_callback):
+        def _job(progress_callback, run_step):
             cfg = get_cfg()
             db = get_db(cfg)
             out: Dict[str, Any] = {}
             with GuangyaCloudService(cfg.guangya) as cloud:
                 if cfg.organize.enabled:
-                    if cfg.organize.verify_metadata_on_organize:
-                        with MetadataAggregator(cfg.scraper) as metadata:
-                            organizer = CloudOrganizer(cfg.organize, cloud, db,
-                                                       metadata_lookup=metadata.scrape_with_status)
-                            org_rep = organizer.run(dry_run=False, progress=progress_callback)
-                    else:
-                        org_rep = CloudOrganizer(cfg.organize, cloud, db).run(
-                            dry_run=False, progress=progress_callback)
-                    out["organize"] = org_rep.to_dict()
-                    if org_rep.dry_run:
+                    def organize_operation():
+                        if cfg.organize.verify_metadata_on_organize:
+                            with MetadataAggregator(cfg.scraper) as metadata:
+                                organizer = CloudOrganizer(
+                                    cfg.organize, cloud, db,
+                                    metadata_lookup=metadata.scrape_with_status,
+                                )
+                                report = organizer.run(dry_run=False, progress=progress_callback)
+                        else:
+                            report = CloudOrganizer(cfg.organize, cloud, db).run(
+                                dry_run=False, progress=progress_callback
+                            )
+                        return {
+                            "report": report.to_dict(),
+                            "expected_file_ids": [
+                                str(action.file_id) for action in report.actions
+                                if action.action in {"organize_coded", "organize_uncoded"} and action.file_id
+                            ],
+                        }
+
+                    organize_result = run_step(
+                        "organize", "网盘整理", organize_operation,
+                        inputs={"dry_run": False, "source_dir": cfg.organize.source_dir,
+                                "target_root_dir": cfg.organize.target_root_dir},
+                    )
+                    out["organize"] = organize_result["report"]
+                    if out["organize"].get("dry_run"):
                         progress_callback("message", detail="当前为整理预览模式，未继续执行 TTD 和刮削")
                         return out
-                    if org_rep.errors:
-                        raise RuntimeError(f"网盘整理有 {org_rep.errors} 项错误，暂停 TTD 和后续刮削")
-                expected_ids = {
-                    str(action.file_id) for action in org_rep.actions
-                    if action.action in {"organize_coded", "organize_uncoded"} and action.file_id
-                } if cfg.organize.enabled else None
-                out["ttd_sync"] = _sync_ttd(
-                    cfg, "organized", cloud, expected_file_ids=expected_ids,
-                    progress_callback=progress_callback,
+                    if out["organize"].get("errors"):
+                        raise RuntimeError(
+                            f"网盘整理有 {out['organize']['errors']} 项错误，暂停 TTD 和后续刮削"
+                        )
+                    expected_ids = set(organize_result.get("expected_file_ids") or [])
+                else:
+                    expected_ids = None
+                out["ttd_sync"] = run_step(
+                    "ttd_sync", "TTD 生成 STRM",
+                    lambda: _sync_ttd(
+                        cfg, "organized", cloud, expected_file_ids=expected_ids,
+                        progress_callback=progress_callback,
+                    ),
+                    inputs={"mode": "organized", "expected_file_ids": sorted(expected_ids or [])},
                 )
                 if not out["ttd_sync"].get("confirmed") or not out["ttd_sync"].get("triggered"):
                     raise RuntimeError(out["ttd_sync"].get("message") or "TTD 未确认 STRM 同步完成，暂停后续刮削")
-                out["stage_three"] = _run_stage_three(cfg, db, cloud, progress_callback)
+                out["stage_three"] = run_step(
+                    "stage_three", "最终媒体库整理与刮削",
+                    lambda: _run_stage_three(cfg, db, cloud, progress_callback),
+                    inputs={"staging_dir": cfg.scraper.strm_library_dir,
+                            "final_dir": cfg.scraper.final_media_dir},
+                )
             return out
         return _run_background("全流程（网盘整理 → TTD 中间库 → 最终媒体库刮削 → Emby）", _job)
 
