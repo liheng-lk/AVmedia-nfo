@@ -102,3 +102,18 @@ def test_task_slot_is_exclusive_across_store_instances(tmp_path):
         pass
     assert first.get("task-owner")["status"] == "running"
     assert second.get("task-contender") is None
+
+
+def test_task_history_retention_prunes_old_task_records(tmp_path):
+    store = TaskRunStore(tmp_path / "state.db")
+    store.MAX_TASK_HISTORY = 2
+    for index in range(3):
+        task_id = f"task-{index}"
+        store.create(task_id, f"任务 {index}", "scrape")
+        store.append_event(task_id, "phase", {"phase": "test"})
+        store.finish(task_id, "succeeded")
+
+    assert store.get("task-0") is None
+    assert store.get("task-1") is not None
+    assert store.get("task-2") is not None
+    assert len(store.list(limit=10)) == 2
