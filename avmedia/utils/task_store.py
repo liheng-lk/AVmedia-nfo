@@ -172,6 +172,14 @@ class TaskRunStore:
                     """,
                     (_now(),),
                 )
+                conn.execute(
+                    """
+                    UPDATE task_steps SET status='interrupted', finished_at=?,
+                        error=CASE WHEN error='' THEN '服务重启时步骤仍在运行' ELSE error END
+                    WHERE status='running'
+                    """,
+                    (_now(),),
+                )
                 return int(cursor.rowcount)
 
             rows = conn.execute(
@@ -200,6 +208,14 @@ class TaskRunStore:
                 f"""
                 UPDATE task_runs SET status='interrupted', finished_at=?,
                     error=CASE WHEN error='' THEN '任务所属进程已退出' ELSE error END
+                WHERE status='running' AND task_id IN ({placeholders})
+                """,
+                [_now(), *stale_ids],
+            )
+            conn.execute(
+                f"""
+                UPDATE task_steps SET status='interrupted', finished_at=?,
+                    error=CASE WHEN error='' THEN '所属任务进程已退出' ELSE error END
                 WHERE status='running' AND task_id IN ({placeholders})
                 """,
                 [_now(), *stale_ids],
@@ -481,4 +497,5 @@ class TaskRunStore:
                     "type": event["event_type"],
                     "data": payload,
                 })
+            item["steps"] = self.list_steps(task_id)
             return item
