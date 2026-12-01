@@ -149,7 +149,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     # 挂载单用户登录路由
     app.include_router(create_login_router(cfg_file))
 
-    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None]], Any]) -> Dict[str, Any]:
+    def _run_background(task_name: str, job_fn: Callable[[Callable[..., None], Callable[..., Any]], Any]) -> Dict[str, Any]:
         if not task_lock.acquire(blocking=False):
             raise HTTPException(
                 status_code=409,
@@ -183,6 +183,27 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 # Progress persistence must never interrupt file operations.
                 logger.exception("任务进度持久化失败: %s", task_id)
 
+        def run_step(step_key: str, step_name: str, operation: Callable[[], Any], *, inputs: Any = None) -> Any:
+            planned = task_store.plan_step(task_id, step_key, step_name, inputs=inputs)
+            if planned["status"] == "succeeded":
+                emit_progress("phase", phase=step_name, detail="已完成步骤，复用持久化结果")
+                return planned["result"]
+            task_store.start_step(task_id, step_key)
+            emit_progress("phase", phase=step_name, detail="开始执行")
+            try:
+                result = operation()
+                task_store.finish_step(task_id, step_key, "succeeded", result=result)
+                emit_progress("step", step=step_key, status="succeeded", detail=step_name)
+                return result
+            except BaseException as exc:
+                safe_error = sanitize_task_text(exc)
+                try:
+                    task_store.finish_step(task_id, step_key, "failed", error=safe_error)
+                except Exception:
+                    logger.exception("无法记录步骤失败状态: %s/%s", task_id, step_key)
+                emit_progress("step", step=step_key, status="failed", detail=safe_error)
+                raise
+
         task_state.update({
             "task_id": task_id,
             "running": True,
@@ -196,7 +217,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
         def _worker() -> None:
             try:
-                result = job_fn(emit_progress)
+                result = job_fn(emit_progress, run_step)
 
                 def has_errors(value: Any) -> bool:
                     if not isinstance(value, dict):
