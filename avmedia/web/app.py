@@ -23,7 +23,7 @@ from avmedia.guangya.organizer import CloudOrganizer
 from avmedia.mdcz.client import MdcxClient
 from avmedia.scraper.aggregator import MetadataAggregator
 from avmedia.scraper.pipeline import LocalStrmPipeline
-from avmedia.ttd.client import TgtoDriveClient
+from avmedia.ttd.client import TgtoDriveClient, extract_guangya_file_id, read_strm_url
 from avmedia.utils.logging_setup import RING_LOG_HANDLER
 from avmedia.utils.progress import TaskProgress
 from avmedia.web.auth import get_session_user
@@ -563,6 +563,89 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         staging = _strm_inventory(cfg)
         final = _strm_inventory(cfg, cfg.scraper.final_media_dir)
         return {"staging": staging, "final": final, **staging}
+
+    def _branch_inventory(root: Path, subdir: str) -> Dict[str, Any]:
+        branch = root / subdir
+        files = sorted(path for path in branch.rglob("*.strm")
+                       if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root))
+        missing = []
+        for path in files:
+            nfo_candidates = (path.with_suffix(".nfo"), path.parent / "movie.nfo")
+            poster = path.parent / "poster.jpg"
+            if not any(item.is_file() and item.stat().st_size > 0 for item in nfo_candidates) or not poster.is_file() or poster.stat().st_size <= 0:
+                missing.append(str(path))
+        return {"path": str(branch), "strm": len(files), "complete": len(files) - len(missing),
+                "missing_metadata": len(missing), "missing_files": missing[-100:]}
+
+    def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService) -> Dict[str, Any]:
+        """Publish staged STRM, finish MDCz/FFmpeg metadata, then notify Emby."""
+        if not cfg.scraper.enabled:
+            return {"skipped": True, "reason": "阶段三已禁用"}
+        final_root = Path(cfg.scraper.final_media_dir).resolve()
+        final_root.mkdir(parents=True, exist_ok=True)
+        out: Dict[str, Any] = {}
+        with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
+            out["publish"] = pipe.publish_strm_to_final(progress=progress.emit)
+            if out["publish"]["errors"]:
+                raise RuntimeError(f"STRM 发布到最终媒体库失败 {out['publish']['errors']} 项，停止刮削")
+            coded_before = _branch_inventory(final_root, cfg.scraper.coded_subdir)
+            uncoded_before = _branch_inventory(final_root, cfg.scraper.uncoded_subdir)
+
+            if coded_before["strm"]:
+                if not cfg.mdcz.enabled:
+                    raise RuntimeError("最终媒体库存在有番号 STRM，但 MDCz 未启用")
+                if coded_before["missing_metadata"]:
+                    mdcz_path = str(Path(cfg.mdcz.media_root) / cfg.scraper.coded_subdir)
+                    progress.emit("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
+                    with MdcxClient(cfg.mdcz) as mdcz:
+                        out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=progress.emit)
+                    if out["mdcz"].get("status") not in {"completed", "duplicate"}:
+                        raise RuntimeError("MDCz 未确认有番号刮削任务完成")
+                    coded_after = _branch_inventory(final_root, cfg.scraper.coded_subdir)
+                    if coded_after["missing_metadata"]:
+                        raise RuntimeError(f"MDCz 返回 {out['mdcz'].get('status')}，但仍有 {coded_after['missing_metadata']} 个有番号媒体缺少 NFO 或海报")
+                    out["mdcz"]["verified_on_disk"] = True
+                else:
+                    coded_after = coded_before
+                    out["mdcz"] = {"skipped": True, "status": "verified_existing",
+                                   "reason": "最终媒体库已有完整 NFO 与海报", "verified_on_disk": True}
+            else:
+                coded_after = coded_before
+                out["mdcz"] = {"skipped": True, "reason": "没有有番号 STRM"}
+
+            if uncoded_before["strm"]:
+                progress.emit("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
+                out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress.emit,
+                                                  root_dir=final_root)
+                if out["uncoded"]["errors"]:
+                    raise RuntimeError(f"FFmpeg 无番号处理失败 {out['uncoded']['errors']} 项")
+                uncoded_after = _branch_inventory(final_root, cfg.scraper.uncoded_subdir)
+                if uncoded_after["missing_metadata"]:
+                    raise RuntimeError(f"无番号媒体仍有 {uncoded_after['missing_metadata']} 项缺少 NFO 或海报")
+                out["uncoded"]["verified_on_disk"] = True
+            else:
+                uncoded_after = uncoded_before
+                out["uncoded"] = {"skipped": True, "reason": "没有无番号 STRM"}
+
+            out["final_inventory"] = {
+                "coded": coded_after, "uncoded": uncoded_after,
+                "strm": coded_after["strm"] + uncoded_after["strm"],
+                "complete": coded_after["complete"] + uncoded_after["complete"],
+                "missing_metadata": coded_after["missing_metadata"] + uncoded_after["missing_metadata"],
+            }
+            if out["final_inventory"]["missing_metadata"]:
+                raise RuntimeError("最终媒体库元数据完整性检查未通过，禁止触发 Emby")
+            if out["final_inventory"]["strm"] and cfg.emby.enabled:
+                progress.emit("phase", phase="Emby 媒体库刷新", detail="元数据完整性检查通过，提交刷新请求")
+                accepted = pipe.notify_emby_refresh(force=True)
+                out["emby_refresh"] = {"accepted": accepted, "scan_confirmed": False,
+                                       "message": "Emby 已接受刷新请求，实际扫描完成状态需在 Emby 中确认" if accepted else "Emby 未接受刷新请求"}
+                if not accepted:
+                    raise RuntimeError("最终媒体库已准备完成，但 Emby 刷新请求失败")
+            else:
+                out["emby_refresh"] = {"accepted": False, "scan_confirmed": False,
+                                       "skipped": True, "reason": "Emby 联动未启用或最终媒体库为空"}
+        return out
 
     def _sync_ttd(cfg, mode, cloud=None):
         progress.emit("phase", phase="TTD STRM 生成", detail="检查 TTD 连接和目录映射")
