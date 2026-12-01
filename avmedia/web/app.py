@@ -733,7 +733,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
     def _branch_inventory(root: Path, subdir: str) -> Dict[str, Any]:
         return inspect_media_branch(root, subdir)
 
-    def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService, progress_callback: Callable[..., None]) -> Dict[str, Any]:
+    def _run_stage_three(cfg: AppConfig, db: StateDatabase, cloud: GuangyaCloudService, progress_callback: Callable[..., None], run_step: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
         """Publish staged STRM, finish MDCz/FFmpeg metadata, then notify Emby."""
         if not cfg.scraper.enabled:
             return {"skipped": True, "reason": "阶段三已禁用"}
@@ -743,8 +743,18 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             raise ValueError("STRM 中间库与最终媒体库不能相同或互相嵌套")
         final_root.mkdir(parents=True, exist_ok=True)
         out: Dict[str, Any] = {}
+
+        def execute_step(key: str, name: str, operation: Callable[[], Any], *, inputs: Any = None) -> Any:
+            if run_step is None:
+                return operation()
+            return run_step(f"stage3.{key}", name, operation, inputs=inputs)
+
         with LocalStrmPipeline(cfg, db, guangya_url_resolver=cloud.get_download_url) as pipe:
-            out["publish"] = pipe.publish_strm_to_final(progress=progress_callback)
+            out["publish"] = execute_step(
+                "publish", "发布 STRM 到最终媒体库",
+                lambda: pipe.publish_strm_to_final(progress=progress_callback),
+                inputs={"staging_dir": str(staging_root), "final_dir": str(final_root)},
+            )
             if out["publish"]["errors"]:
                 raise RuntimeError(f"STRM 发布到最终媒体库失败 {out['publish']['errors']} 项，停止刮削")
             coded_before = _branch_inventory(final_root, cfg.scraper.coded_subdir)
@@ -761,7 +771,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                     mdcz_path = str(Path(cfg.mdcz.media_root) / cfg.scraper.coded_subdir)
                     progress_callback("phase", phase="有番号 · MDCz", detail=f"待完善 {coded_before['missing_metadata']} 项")
                     with MdcxClient(cfg.mdcz) as mdcz:
-                        out["mdcz"] = mdcz.scrape_directory(mdcz_path, progress=progress_callback)
+                        out["mdcz"] = execute_step(
+                            "mdcz", "MDCz 有番号元数据刮削",
+                            lambda: mdcz.scrape_directory(mdcz_path, progress=progress_callback),
+                            inputs={"media_path": mdcz_path},
+                        )
                     if out["mdcz"].get("status") not in {"completed", "duplicate"}:
                         raise RuntimeError("MDCz 未确认有番号刮削任务完成")
                     coded_after = _branch_inventory(final_root, cfg.scraper.coded_subdir)
@@ -778,8 +792,12 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
 
             if uncoded_before["strm"]:
                 progress_callback("phase", phase="无番号 · FFmpeg", detail=f"待提取 {uncoded_before['strm']} 项媒体信息与截图")
-                out["uncoded"] = pipe.run_outputs("uncoded", overwrite=False, progress=progress_callback,
-                                                  root_dir=final_root)
+                out["uncoded"] = execute_step(
+                    "uncoded", "FFmpeg 无番号元数据处理",
+                    lambda: pipe.run_outputs("uncoded", overwrite=False, progress=progress_callback,
+                                             root_dir=final_root),
+                    inputs={"root_dir": str(final_root), "overwrite": False},
+                )
                 if out["uncoded"]["errors"]:
                     raise RuntimeError(f"FFmpeg 无番号处理失败 {out['uncoded']['errors']} 项")
                 uncoded_after = _branch_inventory(final_root, cfg.scraper.uncoded_subdir)
@@ -805,7 +823,11 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
                 if not emby_state.get("authorized") or emby_state.get("mapping") is not True:
                     raise RuntimeError("Emby 未授权或媒体库路径映射未确认；请检查 Emby 媒体库位置是否指向最终媒体目录")
                 progress_callback("phase", phase="Emby 媒体库刷新", detail="元数据完整性与容器路径映射检查通过，提交刷新请求")
-                accepted = pipe.notify_emby_refresh(force=True)
+                accepted = execute_step(
+                    "emby_refresh", "Emby 媒体库刷新",
+                    lambda: pipe.notify_emby_refresh(force=True),
+                    inputs={"server_url": cfg.emby.server_url, "library_id": cfg.emby.library_id},
+                )
                 out["emby_refresh"] = {"accepted": accepted, "scan_confirmed": False,
                                        "message": "Emby 已接受刷新请求，实际扫描完成状态需在 Emby 中确认" if accepted else "Emby 未接受刷新请求"}
                 if not accepted:
@@ -921,7 +943,7 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
             with GuangyaCloudService(cfg.guangya) as cloud:
                 return run_step(
                     "stage_three", "最终媒体库整理与刮削",
-                    lambda: _run_stage_three(cfg, db, cloud, progress_callback),
+                    lambda: _run_stage_three(cfg, db, cloud, progress_callback, run_step),
                     inputs={"staging_dir": cfg.scraper.strm_library_dir,
                             "final_dir": cfg.scraper.final_media_dir},
                 )
