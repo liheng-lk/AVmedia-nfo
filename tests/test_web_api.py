@@ -248,6 +248,7 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     root = tmp_path / "media"
     root.mkdir()
     cfg.scraper.strm_library_dir = str(root)
+    cfg.scraper.final_media_dir = str(root)
     source = root / "旅行记录.strm"
     source.write_text("http://localhost/example", encoding="utf-8")
     path = tmp_path / "config.yaml"
