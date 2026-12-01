@@ -17,7 +17,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 from urllib.parse import urlsplit
 from pydantic import BaseModel
 
-from avmedia.config import AppConfig, load_config, resolve_config_path, save_config
+from avmedia.config import AppConfig, MediaLibraryConfig, load_config, resolve_config_path, save_config
+from avmedia.media_libraries import validate_media_library
 from avmedia.database import StateDatabase
 from avmedia.guangya.auth import GuangyaAuthenticator, GuangyaAuthError
 from avmedia.guangya.client import GuangyaCloudService
@@ -543,6 +544,68 @@ def create_web_app(config_path: Optional[str | Path] = None) -> FastAPI:
         save_config(validated, cfg_file)
         logger.info("已通过 Web 控制台保存配置文件: %s", cfg_file)
         return {"saved": True, "config": validated.model_dump(mode="json")}
+
+    # ------------------------------------------------------------------
+    # Media Library Management
+    # ------------------------------------------------------------------
+    @app.get("/api/media-libraries", dependencies=[Depends(verify_token)])
+    def list_media_libraries() -> Dict[str, Any]:
+        cfg = get_cfg()
+        return {"items": [item.model_dump(mode="json") for item in cfg.media_libraries]}
+
+    @app.post("/api/media-libraries", dependencies=[Depends(verify_token)])
+    def create_media_library(payload: Dict[str, Any]) -> Dict[str, Any]:
+        cfg = get_cfg()
+        try:
+            candidate = MediaLibraryConfig.model_validate(payload)
+            if not candidate.id.strip():
+                candidate = candidate.model_copy(update={"id": secrets.token_hex(8)})
+            normalized = validate_media_library(candidate)
+            existing = list(cfg.media_libraries)
+            if any(item.id == normalized["id"] for item in existing):
+                raise ValueError("媒体库 ID 已存在")
+            if any(item.name.casefold() == normalized["name"].casefold() for item in existing):
+                raise ValueError("媒体库名称已存在")
+            created = MediaLibraryConfig.model_validate(normalized)
+            cfg.media_libraries = existing + [created]
+            save_config(cfg, cfg_file)
+            return {"created": True, "item": created.model_dump(mode="json")}
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"媒体库配置校验失败: {exc}") from exc
+
+    @app.put("/api/media-libraries/{library_id}", dependencies=[Depends(verify_token)])
+    def update_media_library(library_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cfg = get_cfg()
+        try:
+            existing = list(cfg.media_libraries)
+            index = next((i for i, item in enumerate(existing) if item.id == library_id), None)
+            if index is None:
+                raise HTTPException(status_code=404, detail="媒体库不存在")
+            candidate = MediaLibraryConfig.model_validate(payload).model_copy(update={"id": library_id})
+            normalized = validate_media_library(candidate)
+            if any(i != index and item.name.casefold() == normalized["name"].casefold() for i, item in enumerate(existing)):
+                raise ValueError("媒体库名称已存在")
+            updated = MediaLibraryConfig.model_validate(normalized)
+            existing[index] = updated
+            cfg.media_libraries = existing
+            save_config(cfg, cfg_file)
+            return {"updated": True, "item": updated.model_dump(mode="json")}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"媒体库配置校验失败: {exc}") from exc
+
+    @app.delete("/api/media-libraries/{library_id}", dependencies=[Depends(verify_token)])
+    def delete_media_library(library_id: str) -> Dict[str, Any]:
+        cfg = get_cfg()
+        existing = list(cfg.media_libraries)
+        if not any(item.id == library_id for item in existing):
+            raise HTTPException(status_code=404, detail="媒体库不存在")
+        if len(existing) <= 1:
+            raise HTTPException(status_code=409, detail="至少保留一个媒体库")
+        cfg.media_libraries = [item for item in existing if item.id != library_id]
+        save_config(cfg, cfg_file)
+        return {"deleted": True, "id": library_id}
 
     @app.get("/api/tasks/history", dependencies=[Depends(verify_token)])
     def task_history(limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> Dict[str, Any]:
