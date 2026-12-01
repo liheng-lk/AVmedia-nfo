@@ -273,6 +273,8 @@ def test_task_progress_and_nfo_endpoint(tmp_path):
     detail = client.get("/api/tasks/history/" + data["task"]["task_id"], headers=headers)
     assert detail.status_code == 200
     assert detail.json()["status"] == "succeeded"
+    assert detail.json()["events"]
+    assert any(event["type"] == "phase" for event in detail.json()["events"])
 
 
 def test_ttd_organized_sync_does_not_fallback_and_emby_refresh(tmp_path, monkeypatch):
