@@ -19,6 +19,9 @@ def test_web_console_endpoints_and_config_roundtrip(tmp_path: Path) -> None:
 
     cfg_path = tmp_path / "config.yaml"
     save_config(cfg, cfg_path)
+    assert cfg_path.exists()
+    assert not list(tmp_path.glob(".config.yaml.*.tmp"))
+    assert cfg_path.stat().st_mode & 0o777 == 0o600
 
     app = create_web_app(cfg_path)
     client = TestClient(app)
